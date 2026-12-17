@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,9 +20,16 @@ class Settings(BaseSettings):
     gemini_model: str = ""
 
     voicestudio_url: str = "http://127.0.0.1:3900"
-    voicestudio_api_key: str = ""
+    # Deux noms acceptes : VOICESTUDIO_API_KEY (canonique) et OMNIVOICE_API_KEY
+    # (nom historique, identique dans bench/.env et infra/.env).
+    voicestudio_api_key: str = Field(
+        "", validation_alias=AliasChoices("VOICESTUDIO_API_KEY", "OMNIVOICE_API_KEY")
+    )
 
-    api_base_url: str = "http://127.0.0.1:8000"
+    # API_BASE_URL (canonique) ou LARAVEL_API_URL (alias documente).
+    api_base_url: str = Field(
+        "http://127.0.0.1:8000", validation_alias=AliasChoices("API_BASE_URL", "LARAVEL_API_URL")
+    )
     internal_api_secret: str = ""
 
     def missing(self) -> list[str]:

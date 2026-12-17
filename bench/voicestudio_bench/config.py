@@ -52,7 +52,9 @@ class Config:
 
     # VoiceStudio (jamais expose publiquement)
     voicestudio_base_url: str = field(
-        default_factory=lambda: _env("VOICESTUDIO_BASE_URL", "http://127.0.0.1:3900")
+        default_factory=lambda: _env("VOICESTUDIO_BASE_URL")
+        or _env("VOICESTUDIO_URL")
+        or "http://127.0.0.1:3900"
     )
     voicestudio_api_key: str = field(
         default_factory=lambda: _env("OMNIVOICE_API_KEY") or _env("VOICESTUDIO_API_KEY")

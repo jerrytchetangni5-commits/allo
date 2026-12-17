@@ -127,3 +127,30 @@ Aucune n'est faisable depuis le terminal.
 | VoiceStudio repond sur `127.0.0.1:3900` | Oui, PocketTTS installe, licence acceptee et actif |
 | `uv --version` repond | Oui (chemin `~/.local/bin/uv.exe`) |
 | Clonage/synthese prets | Oui : synthese et **clonage** verifies le 17/12 (WAV 24 kHz via profil clone) |
+
+## 6. Variables d'environnement : qui lit quoi
+
+Quatre fichiers, jamais versionnes (`.env*` est dans `.gitignore`). Le nom **canonique**
+est celui que le code lit ; les alias sont acceptes en secours pour ne pas casser une
+doc ou un ancien fichier.
+
+| Variable | `api/.env` (Laravel) | `agent/.env` | `bench/.env` | `infra/.env` | Alias accepte |
+|---|---|---|---|---|---|
+| cle VoiceStudio | `VOICESTUDIO_API_KEY` | `VOICESTUDIO_API_KEY` | `OMNIVOICE_API_KEY` | `VOICESTUDIO_API_KEY` | agent : `OMNIVOICE_API_KEY` |
+| URL VoiceStudio | `VOICESTUDIO_URL` | `VOICESTUDIO_URL` | `VOICESTUDIO_BASE_URL` | — (compose force `voicestudio:3900`) | bench : `VOICESTUDIO_URL` |
+| Deepgram | — | `DEEPGRAM_API_KEY` | `DEEPGRAM_API_KEY` + `DEEPGRAM_MODEL` | — | — |
+| Gemini | — | `GEMINI_API_KEY` + `GEMINI_MODEL` | idem | — | — |
+| LiveKit | `LIVEKIT_URL/KEY/SECRET` | idem | — | — (agent charge `../agent/.env`) | — |
+| API Laravel | — | `API_BASE_URL` + `INTERNAL_API_SECRET` | — | — | agent : `LARAVEL_API_URL` |
+| Quotas / push | `QUOTA_MONTHLY_SECONDS`, `FCM_CREDENTIALS` | — | — | — | — |
+
+Points verifies le 17/12 par execution :
+
+- `agent/.env` et `bench/.env` sont lus sans erreur (`python -m allo_agent check`,
+  `voicestudio_bench.cli run --dry-run`).
+- Les alias fonctionnent : `OMNIVOICE_API_KEY` + `LARAVEL_API_URL` alimentent bien
+  `settings.voicestudio_api_key` / `settings.api_base_url` ; `VOICESTUDIO_URL` alimente
+  `bench.config.voicestudio_base_url` quand `VOICESTUDIO_BASE_URL` est absent.
+- `infra/docker-compose.yml` n'accepte que `VOICESTUDIO_API_KEY` (`:?` = echec explicite) ;
+  les cles Deepgram/Gemini/LiveKit y sont inutiles, le service `agent` charge `../agent/.env`.
+- `INTERNAL_API_SECRET` doit etre **identique** dans `api/.env` et `agent/.env`.

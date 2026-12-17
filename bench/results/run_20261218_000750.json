@@ -1,0 +1,63 @@
+{
+  "summary": {
+    "segments_total": 2,
+    "segments_ok": 2,
+    "segments_failed": 0,
+    "errors": [],
+    "latency_first_audio": {
+      "median": 1.35,
+      "p90": 1.35,
+      "min": 1.35,
+      "max": 1.35
+    },
+    "stages_median": {
+      "t_stt": 0.35,
+      "t_translate": 0.45,
+      "t_tts_first_byte": 0.55,
+      "t_tts_total": 1.55,
+      "rtf": 0.517
+    },
+    "rss_peak_mb": 31.8,
+    "served_models": [
+      "dry-run"
+    ]
+  },
+  "runs": [
+    {
+      "stream": 1,
+      "run": 1,
+      "ok": true,
+      "error": "",
+      "transcript": "Bonjour, je voudrais confirmer le rendez-vous de demain matin.",
+      "translation": "Good morning, I would like to confirm tomorrow morning's appointment.",
+      "t_stt": 0.35,
+      "t_translate": 0.45,
+      "t_tts_first_byte": 0.55,
+      "t_tts_total": 1.55,
+      "latency_first_audio": 1.35,
+      "audio_in_seconds": 19.86,
+      "audio_out_seconds": 3.0,
+      "rtf": 0.517,
+      "served_model": "dry-run",
+      "rss_mb": 31.83203125
+    },
+    {
+      "stream": 2,
+      "run": 1,
+      "ok": true,
+      "error": "",
+      "transcript": "Bonjour, je voudrais confirmer le rendez-vous de demain matin.",
+      "translation": "Good morning, I would like to confirm tomorrow morning's appointment.",
+      "t_stt": 0.35,
+      "t_translate": 0.45,
+      "t_tts_first_byte": 0.55,
+      "t_tts_total": 1.55,
+      "latency_first_audio": 1.35,
+      "audio_in_seconds": 19.86,
+      "audio_out_seconds": 3.0,
+      "rtf": 0.517,
+      "served_model": "dry-run",
+      "rss_mb": 31.83203125
+    }
+  ]
+}
