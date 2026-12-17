@@ -16,7 +16,8 @@ Relancer `./scripts/check-env.sh` pour rafraichir.
 | Node | 24.14.0 | utile au client de test web (`livekit-client` via CDN ou npm) |
 | Docker | **absent** | ni Docker Desktop, ni WSL2 configure (decision D9) |
 | `livekit-server` | 1.14.1, `tools/livekit/livekit-server.exe` | demarre en `--dev`, cles `devkey`/`secret`, HTTP 200 sur `127.0.0.1:7880` |
-| VoiceStudio | 0.6.1 native, en marche, `/health` = `{"status":"ok","device":"cpu","engine":"omnivoice"}` | `curl 127.0.0.1:3900/health` |
+| VoiceStudio | 0.6.1 native, en marche, `/health` = `{"status":"ok","device":"cpu","engine":"pockettts"}` | `curl 127.0.0.1:3900/health` |
+| PocketTTS | **installe et actif** (moteur `pockettts`, licence acceptee, synthese verifiee : 4,56 s de WAV 24 kHz en 22 s) | `voicestudio engines list` ; `POST /v1/audio/speech` avec `voice=cosette` = 200 |
 | Deepgram | joignable, **cle absente** | `api.deepgram.com` repond |
 | Gemini | joignable, **cle et modele absents** | `generativelanguage.googleapis.com` repond |
 
@@ -75,10 +76,15 @@ Ecarts restants avec la phase 1 du plan : jeu de 10 phrases, chronologie par eta
 
 Aucune n'est faisable depuis le terminal.
 
-1. **PocketTTS dans VoiceStudio** — `GET /engines` montre `pockettts` indisponible :
-   « This engine's package isn't installed yet. Install it from Settings → Models. »
-   Installer le moteur, accepter la licence gated sur Hugging Face, puis
-   `voicestudio settings hf-token`. Le moteur actif est actuellement `omnivoice`.
+1. **Poids de clonage PocketTTS (HF)** — le paquet est installe et la licence
+   VoiceStudio est acceptee (fait le 17/12), mais les **poids de clonage** sont gated :
+   sans eux `POST /v1/audio/speech` avec un profil renvoie 500 et retombe sur le
+   catalogue de timbres. A faire : accepter les termes sur
+   <https://huggingface.co/kyutai/pocket-tts> avec un compte HF, puis
+   `uvx hf auth login` (ou `voicestudio settings hf-token set`). Ensuite
+   `voicestudio engines select --type tts pockettts` reste valable.
+   En attendant, `voicestudio engines select --type tts omnivoice` est le seul moteur
+   qui clone reellement sur cette machine.
 2. **Cle API VoiceStudio** — l'instance native repond sans cle. Definir
    `OMNIVOICE_API_KEY` dans les reglages de l'app (et la reporter dans
    `agent/.env` / `infra/.env`), puis verifier qu'une requete sans cle est refusee (401).
@@ -118,6 +124,6 @@ Aucune n'est faisable depuis le terminal.
 | Critere du plan | Etat |
 |---|---|
 | `php -v` affiche 8.4 | Non : 8.3.30 (accepte par Laravel 13) |
-| VoiceStudio repond sur `127.0.0.1:3900` | Oui, mais moteur PocketTTS non installe |
+| VoiceStudio repond sur `127.0.0.1:3900` | Oui, PocketTTS installe, licence acceptee et actif |
 | `uv --version` repond | Oui (chemin `~/.local/bin/uv.exe`) |
-| Clonage/synthese prets | Non : depend du point 1 des actions humaines |
+| Clonage/synthese prets | Synthese : oui. Clonage : non — poids gated HF (action 1) |
