@@ -32,6 +32,11 @@ Relancer `./scripts/check-env.sh` pour rafraichir.
   `INTERNAL_API_SECRET` genere (64 hex, valeur identique dans `api/.env` et `agent/.env`).
 - Note Laravel 13 : les modeles utilisent les attributs `#[Fillable]` / `#[Hidden]`
   au lieu des proprietes `$fillable` / `$hidden`.
+- Serveur verifie : `GET /` = 200, `GET /api/user` sans jeton = 401 en `Accept: application/json`.
+- **A corriger en phase 2** : sans en-tete `Accept: application/json`, une requete non
+  authentifiee renvoie 500 (`Route [login] not defined`) au lieu de 401. Ajouter
+  `->withExceptions(fn ($e) => $e->shouldRenderJsonWhen(fn ($r) => $r->is('api/*')))`
+  dans `bootstrap/app.php`, conformement a l'exigence d'erreurs JSON homogenes.
 
 ### `agent/` — squelette Python (phase 6 non commencee)
 
