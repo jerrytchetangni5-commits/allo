@@ -34,10 +34,14 @@ Relancer `./scripts/check-env.sh` pour rafraichir.
 - Note Laravel 13 : les modeles utilisent les attributs `#[Fillable]` / `#[Hidden]`
   au lieu des proprietes `$fillable` / `$hidden`.
 - Serveur verifie : `GET /` = 200, `GET /api/user` sans jeton = 401 en `Accept: application/json`.
-- **A corriger en phase 2** : sans en-tete `Accept: application/json`, une requete non
-  authentifiee renvoie 500 (`Route [login] not defined`) au lieu de 401. Ajouter
-  `->withExceptions(fn ($e) => $e->shouldRenderJsonWhen(fn ($r) => $r->is('api/*')))`
-  dans `bootstrap/app.php`, conformement a l'exigence d'erreurs JSON homogenes.
+- **Corrige le 17/12** : sans en-tete `Accept`, une requete non authentifiee renvoyait 500
+  (`Route [login] not defined`). Cause reelle : Laravel 11+ enregistre par defaut
+  `Authenticate::redirectUsing(fn () => route('login'))` ; `shouldRenderJsonWhen` (deja
+  present) ne suffit pas car `route('login')` est appele *avant* le rendu. Correctif dans
+  `bootstrap/app.php` : `$middleware->redirectGuestsTo(fn ($r) => $r->is('api/*') ? null :
+  (Route::has('login') ? route('login') : null))`. Verifie : `/api/user` sans jeton =
+  **401 JSON** avec et sans `Accept`. Non-regression : `tests/Feature/ApiAuthTest.php`
+  (echoue sans le correctif).
 
 ### `agent/` — squelette Python (phase 6 non commencee)
 
