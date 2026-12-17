@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# Resultats bruts du banc : contiennent transcriptions et audio genere
+bench/results/
+
 # Binaires et outils locaux
 tools/livekit/livekit-server.exe
 bench/vendor/

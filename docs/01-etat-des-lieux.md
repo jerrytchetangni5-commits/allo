@@ -154,3 +154,34 @@ Points verifies le 17/12 par execution :
 - `infra/docker-compose.yml` n'accepte que `VOICESTUDIO_API_KEY` (`:?` = echec explicite) ;
   les cles Deepgram/Gemini/LiveKit y sont inutiles, le service `agent` charge `../agent/.env`.
 - `INTERNAL_API_SECRET` doit etre **identique** dans `api/.env` et `agent/.env`.
+
+## 7. Phase 1 : premiere mesure de bout en bout (18/12/2026)
+
+Chaine complete pour la premiere fois : Deepgram (STT) -> Gemini (traduction) ->
+PocketTTS (clonage + synthese). Mesure par `bench/run_step0.sh`, echantillon francais
+de 19,86 s, profil clone cree puis purge (DELETE 200, profil absent de la liste apres).
+
+| Etage | Mediane |
+|---|---|
+| Transcription (Deepgram Nova-3) | 3,80 s |
+| Traduction (Gemini `gemini-3.1-flash-lite`) | 1,81 s |
+| TTS : premier octet | 4,41 s |
+| TTS : total | 27,14 s |
+| Facteur temps reel (TTS) | 1,99 |
+| Premier fragment audible, bout en bout | **10,55 s** (p90 67,6 s) |
+
+**Verdict : 6/6 segments reussis, seuil du plan non tenu (10,55 s >> 1,2 s).**
+Le goulot est le TTS CPU avec clonage (RTF ~2 : il faut 2 s de calcul par seconde
+d'audio). Pistes, par ordre de cout : decouper en segments plus courts, tester
+`kittentts` (anglais seulement) pour comparer, ou passer le TTS sur GPU (OmniVoice).
+Le premier appel a froid coute ~67 s (chargement des poids) : prechauffer le moteur.
+
+Choix du modele de traduction mesure, pas devine (meme phrase, 3 tours) :
+`gemini-3.1-flash-lite` 933 ms de mediane contre `gemini-3.5-flash-lite` 1 398 ms,
+`gemini-flash-latest` 16,6 s et `gemini-3.8-flash` 39,7 s sur ce poste.
+
+**Correction apportee** : le banc envoyait `model: "pocket-tts"` (nom du depot Hugging
+Face) a `/v1/audio/speech`, qui repond 400 « Unknown model ». Remplace par l'alias
+`tts-1` (resolu vers le moteur actif) dans `bench/voicestudio_bench/config.py`.
+Les resultats bruts sont desormais dans `.gitignore` : ils contiennent les
+transcriptions et les WAV generes.

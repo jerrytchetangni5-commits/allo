@@ -59,8 +59,12 @@ class Config:
     voicestudio_api_key: str = field(
         default_factory=lambda: _env("OMNIVOICE_API_KEY") or _env("VOICESTUDIO_API_KEY")
     )
+    # /v1/audio/speech attend un alias OpenAI (tts-1, tts-1-hd, gpt-4o-mini-tts)
+    # resolu vers le moteur ACTIF, ou un id de moteur VoiceStudio (pockettts,
+    # omnivoice, kittentts...). "pocket-tts" (nom du depot Hugging Face) est
+    # refuse par l'API : ne pas le mettre ici.
     voicestudio_model: str = field(
-        default_factory=lambda: _env("VOICESTUDIO_MODEL", "pocket-tts")
+        default_factory=lambda: _env("VOICESTUDIO_MODEL", "tts-1")
     )
     voicestudio_timeout: float = field(
         default_factory=lambda: float(_env("VOICESTUDIO_TIMEOUT", "600"))
