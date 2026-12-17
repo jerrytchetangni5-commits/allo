@@ -1,0 +1,39 @@
+# Secrets et configuration locale
+.env
+.env.*
+!.env.example
+
+# Binaires et outils locaux
+tools/livekit/livekit-server.exe
+bench/vendor/
+
+# Journaux des processus de developpement
+var/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+coverage/
+
+# Echantillons vocaux : jamais dans Git (donnee biometrique)
+bench/samples/*.wav
+bench/samples/*.mp3
+
+# Journaux applicatifs Laravel (api/.gitignore les couvre aussi)
+api/storage/logs/*.log
+
+# Flutter / heritage mobile
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+.idea/
+
+# Editeurs et systeme
+.vscode/
+Thumbs.db
+Desktop.ini

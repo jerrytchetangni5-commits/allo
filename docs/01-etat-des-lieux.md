@@ -1,0 +1,118 @@
+# Etat des lieux — 17 decembre 2026
+
+Ce que la machine sait faire aujourd'hui, verifie par execution (pas par lecture).
+Relancer `./scripts/check-env.sh` pour rafraichir.
+
+## 1. Environnement verifie
+
+| Element | Etat | Preuve |
+|---|---|---|
+| PHP | 8.3.30 (ZTS, Laragon) | `php -v` — Laravel 13 exige `^8.3` |
+| Composer | 2.9.4 | `composer --version` |
+| MySQL | 8.4.3, en marche, base `allo` creee (utf8mb4) | `mysql -u root -e "use allo"` ; demarrage : `mysqld --defaults-file=C:\laragon\bin\mysql\mysql-8.4.3-winx64\my.ini` |
+| Python | 3.13.0 | `python -V` |
+| uv | 0.13.17 | `~/.local/bin/uv.exe --version` (ajouter ce dossier au PATH pour l'utiliser sans chemin) |
+| Git | 2.45.1 | depot initialise |
+| Node | 24.14.0 | utile au client de test web (`livekit-client` via CDN ou npm) |
+| Docker | **absent** | ni Docker Desktop, ni WSL2 configure (decision D9) |
+| `livekit-server` | 1.14.1, `tools/livekit/livekit-server.exe` | demarre en `--dev`, cles `devkey`/`secret`, HTTP 200 sur `127.0.0.1:7880` |
+| VoiceStudio | 0.6.1 native, en marche, `/health` = `{"status":"ok","device":"cpu","engine":"omnivoice"}` | `curl 127.0.0.1:3900/health` |
+| Deepgram | joignable, **cle absente** | `api.deepgram.com` repond |
+| Gemini | joignable, **cle et modele absents** | `generativelanguage.googleapis.com` repond |
+
+## 2. Ce qui est deja construit
+
+### `api/` — Laravel 13.48.0 (phase 2 non commencee, socle pret)
+
+- Projet cree sans kit de demarrage, Sanctum installe (`php artisan install:api`).
+- Base `allo` migree : `users`, `cache`, `jobs`, `personal_access_tokens`.
+- Trait `HasApiTokens` ajoute au modele `User`.
+- `php artisan test` : 2 tests passent.
+- `.env` configure pour MySQL ; cles du projet ajoutees (section 14 du plan) et
+  `INTERNAL_API_SECRET` genere (64 hex, valeur identique dans `api/.env` et `agent/.env`).
+- Note Laravel 13 : les modeles utilisent les attributs `#[Fillable]` / `#[Hidden]`
+  au lieu des proprietes `$fillable` / `$hidden`.
+
+### `agent/` — squelette Python (phase 6 non commencee)
+
+- `uv sync` fait : livekit-agents 1.9.4, livekit 1.2.1, livekit-api 2.0.1,
+  plugins deepgram / google / silero 1.9.4, httpx 0.29.0, websockets 17.4,
+  pydantic-settings 2.16.4.
+- `src/allo_agent/settings.py` + `python -m allo_agent check` : lit `.env`, liste les cles
+  manquantes, sort en code 1 s'il en manque.
+- `python -m allo_agent dev` echoue volontairement : le worker n'existe pas encore.
+
+### `infra/` — pret, non execute
+
+- `infra/docker-compose.yml` : `voicestudio` (image epinglee, `127.0.0.1:3900`,
+  `OMNIVOICE_API_KEY` obligatoire, volumes `voicestudio-data` et `hf-cache`) et un service
+  `agent` sous profil `full` (phase 8).
+- `infra/.env.example` : `VOICESTUDIO_API_KEY`.
+
+### `scripts/`
+
+- `scripts/check-env.sh` : etat complet de la chaine, PASS/WARN/FAIL.
+- `scripts/dev-up.sh` : lance `livekit`, `api`, `reverb`, `queue`, `schedule` avec journaux
+  dans `var/log/`.
+
+### `bench/` — banc d'essai (phase 1, partiel)
+
+Deja ecrit et valide en `--dry-run` : harnais `voicestudio_bench` (probe, create-profile,
+run multi-flux, delete-check), echantillons francais de reference et de consentement
+(19,86 s et 13,36 s), `run_step0.sh`.
+
+Ecarts restants avec la phase 1 du plan : jeu de 10 phrases, chronologie par etage
+(fin de transcription, premier jeton, premier octet, fin de synthese), chemin WebSocket
+`/ws/tts`, palier a 3 flux simultanes, test de mise en cache du profil, et le document
+`docs/decision-bench.md`.
+
+## 3. Actions humaines restantes
+
+Aucune n'est faisable depuis le terminal.
+
+1. **PocketTTS dans VoiceStudio** — `GET /engines` montre `pockettts` indisponible :
+   « This engine's package isn't installed yet. Install it from Settings → Models. »
+   Installer le moteur, accepter la licence gated sur Hugging Face, puis
+   `voicestudio settings hf-token`. Le moteur actif est actuellement `omnivoice`.
+2. **Cle API VoiceStudio** — l'instance native repond sans cle. Definir
+   `OMNIVOICE_API_KEY` dans les reglages de l'app (et la reporter dans
+   `agent/.env` / `infra/.env`), puis verifier qu'une requete sans cle est refusee (401).
+3. **Cle Deepgram** (200 $ offerts) → `DEEPGRAM_API_KEY` dans `agent/.env` et `bench/.env`.
+4. **Cle Gemini + identifiant du modele** (Google AI Studio) → `GEMINI_API_KEY`,
+   `GEMINI_MODEL` (verifier le quota gratuit du modele choisi).
+5. **PHP 8.4 (facultatif)** — Laragon > PHP > Version > `php-8.4`. Le projet fonctionne en
+   8.3 ; la cible du plan est 8.4.
+6. **Docker Desktop (phase 8)** — `winget install -e --id Docker.DockerDesktop` en
+   administrateur, puis redemarrage. Ensuite : `cd infra && cp .env.example .env`,
+   renseigner `VOICESTUDIO_API_KEY`, `docker compose up -d voicestudio`.
+7. **Comptes reseau** — LiveKit Cloud (plan Build) pour les tests telephone, Firebase /
+   FCM pour la phase 4.
+
+## 4. Pieges de cette machine (constat du 17/12/2026)
+
+- **`github.com` injoignable** depuis ce reseau (`curl` : « Failed to connect … port 443 »),
+  alors que `api.github.com` et `objects.githubusercontent.com` repondent. Telecharger un
+  binaire de release ainsi :
+
+  ```bash
+  ID=$(curl -s https://api.github.com/repos/livekit/livekit/releases/latest \
+    | python -c "import json,sys;print(next(a['id'] for a in json.load(sys.stdin)['assets'] if a['name']=='livekit_1.14.1_windows_amd64.zip'))")
+  curl -L -H "Accept: application/octet-stream" -o lk.zip \
+    "https://api.github.com/repos/livekit/livekit/releases/assets/$ID"
+  ```
+
+- **DNS instable** : `uv add` echoue par intermittence (`error resolving DNS`). Relancer la
+  commande ; uv reprend depuis son cache. `UV_HTTP_TIMEOUT=180` aide.
+- **`VIRTUAL_ENV` herite** : le shell herite parfois `bench/.venv`, ce qui fait ignorer
+  `agent/.venv` par uv. Utiliser `uv run` depuis le dossier concerne, ou `uv sync --active`.
+- **`pip install --user` refuse** dans cet environnement : installer uv par le script
+  officiel (`irm https://astral.sh/uv/install.ps1 | iex`).
+
+## 5. Definition of done de la phase 0
+
+| Critere du plan | Etat |
+|---|---|
+| `php -v` affiche 8.4 | Non : 8.3.30 (accepte par Laravel 13) |
+| VoiceStudio repond sur `127.0.0.1:3900` | Oui, mais moteur PocketTTS non installe |
+| `uv --version` repond | Oui (chemin `~/.local/bin/uv.exe`) |
+| Clonage/synthese prets | Non : depend du point 1 des actions humaines |

@@ -1,0 +1,22 @@
+[project]
+name = "allo-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Sèton Jerry", email = "jerrytchetangni5@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "httpx>=0.29.0",
+    "livekit-agents[deepgram,google,silero]>=1.9.4",
+    "pydantic-settings>=2.16.4",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+allo-agent = "allo_agent:main"
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14.0"]
+build-backend = "uv_build"
