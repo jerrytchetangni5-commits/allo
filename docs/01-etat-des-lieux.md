@@ -80,15 +80,11 @@ Ecarts restants avec la phase 1 du plan : jeu de 10 phrases, chronologie par eta
 
 Aucune n'est faisable depuis le terminal.
 
-1. **Poids de clonage PocketTTS (HF)** — le paquet est installe et la licence
-   VoiceStudio est acceptee (fait le 17/12), mais les **poids de clonage** sont gated :
-   sans eux `POST /v1/audio/speech` avec un profil renvoie 500 et retombe sur le
-   catalogue de timbres. A faire : accepter les termes sur
-   <https://huggingface.co/kyutai/pocket-tts> avec un compte HF, puis
-   `uvx hf auth login` (ou `voicestudio settings hf-token set`). Ensuite
-   `voicestudio engines select --type tts pockettts` reste valable.
-   En attendant, `voicestudio engines select --type tts omnivoice` est le seul moteur
-   qui clone reellement sur cette machine.
+1. ~~**Poids de clonage PocketTTS (HF)**~~ — **fait le 17/12**. Termes acceptes sur
+   <https://huggingface.co/kyutai/pocket-tts> et jeton enregistre (`voicestudio settings
+   hf-token show` : `app yes`, `hf-cli yes`). Verifie par execution :
+   `POST /v1/audio/speech` avec un profil clone = **200**, WAV valide 24 kHz mono 2,56 s.
+   Le moteur actif reste `pockettts`.
 2. **Cle API VoiceStudio** — l'instance native repond sans cle. Definir
    `OMNIVOICE_API_KEY` dans les reglages de l'app (et la reporter dans
    `agent/.env` / `infra/.env`), puis verifier qu'une requete sans cle est refusee (401).
@@ -130,4 +126,4 @@ Aucune n'est faisable depuis le terminal.
 | `php -v` affiche 8.4 | Non : 8.3.30 (accepte par Laravel 13) |
 | VoiceStudio repond sur `127.0.0.1:3900` | Oui, PocketTTS installe, licence acceptee et actif |
 | `uv --version` repond | Oui (chemin `~/.local/bin/uv.exe`) |
-| Clonage/synthese prets | Synthese : oui. Clonage : non — poids gated HF (action 1) |
+| Clonage/synthese prets | Oui : synthese et **clonage** verifies le 17/12 (WAV 24 kHz via profil clone) |
