@@ -27,10 +27,27 @@ class Settings(BaseSettings):
     )
 
     # API_BASE_URL (canonique) ou LARAVEL_API_URL (alias documente).
+    # Backend metier du groupe (FastAPI + Supabase). Vide = mode local sans quota.
+    relay_url: str = ""
+
     api_base_url: str = Field(
         "http://127.0.0.1:8000", validation_alias=AliasChoices("API_BASE_URL", "LARAVEL_API_URL")
     )
     internal_api_secret: str = ""
+
+    @property
+    def voicestudio_ws_url(self) -> str:
+        """URL WebSocket de synthese, deduite de VOICESTUDIO_URL.
+
+        La route HTTP /v1/audio/speech ne sait pas streamer : le flux passe par
+        /ws/tts (verifie dans le code du moteur, voir docs/ws-tts-protocole.md).
+        """
+        base = self.voicestudio_url.rstrip("/")
+        if base.startswith("https://"):
+            base = "wss://" + base[len("https://") :]
+        elif base.startswith("http://"):
+            base = "ws://" + base[len("http://") :]
+        return base + "/ws/tts"
 
     def missing(self) -> list[str]:
         """Cles indispensables encore vides, pour un demarrage explicite."""
