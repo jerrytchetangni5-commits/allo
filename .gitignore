@@ -1,6 +1,7 @@
 # Secrets et configuration locale
 .env
 .env.*
+*.env
 !.env.example
 
 # Resultats bruts du banc : contiennent transcriptions et audio genere
