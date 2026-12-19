@@ -1,62 +1,116 @@
--- =====================================================================
--- REQUÊTE D'EXPORT DU SCHÉMA (lecture seule, ne modifie rien)
--- À lancer dans Supabase > SQL Editor > Run.
--- Elle renvoie UNE cellule contenant un script SQL complet :
---   1) les CREATE TABLE (colonnes, défauts, clés primaires, uniques, checks)
---   2) puis les clés étrangères (ALTER TABLE), pour éviter les problèmes d'ordre
--- Copie le contenu de la cellule dans backend/supabase/01_schema.sql
--- =====================================================================
+-- 01 — Schéma exporté depuis la base réelle
+-- Pour recréer la base sur un projet Supabase VIERGE (ne pas relancer sur une base existante).
 
-with tables as (
-  select c.oid, c.relname
-  from pg_class c
-  join pg_namespace n on n.oid = c.relnamespace
-  where n.nspname = 'public'
-    and c.relkind = 'r'
-    and c.relname in ('profiles', 'contacts', 'conversations', 'conversation_members',
-                      'messages', 'voice_messages', 'voice_profiles', 'calls')
-),
-creates as (
-  select
-    t.relname,
-    format(
-      E'create table if not exists public.%I (\n%s%s\n);',
-      t.relname,
-      (
-        select string_agg(
-                 format('  %I %s%s%s',
-                        a.attname,
-                        format_type(a.atttypid, a.atttypmod),
-                        case when a.attnotnull then ' not null' else '' end,
-                        case when d.adbin is not null
-                             then ' default ' || pg_get_expr(d.adbin, d.adrelid)
-                             else '' end),
-                 E',\n' order by a.attnum)
-        from pg_attribute a
-        left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-        where a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
-      ),
-      coalesce((
-        select string_agg(
-                 format(E',\n  constraint %I %s', con.conname, pg_get_constraintdef(con.oid)),
-                 '' order by con.contype, con.conname)
-        from pg_constraint con
-        where con.conrelid = t.oid and con.contype in ('p', 'u', 'c')
-      ), '')
-    ) as ddl
-  from tables t
-),
-fks as (
-  select
-    t.relname,
-    format('alter table public.%I add constraint %I %s;',
-           t.relname, con.conname, pg_get_constraintdef(con.oid)) as ddl
-  from tables t
-  join pg_constraint con on con.conrelid = t.oid and con.contype = 'f'
-)
-select
-  E'-- 01 — Schéma exporté depuis la base réelle\n\n'
-  || (select string_agg(ddl, E'\n\n' order by relname) from creates)
-  || E'\n\n-- Clés étrangères\n'
-  || coalesce((select string_agg(ddl, E'\n' order by relname, ddl) from fks), '')
-  as schema_sql;
+create table if not exists public.calls (
+  id uuid not null default gen_random_uuid(),
+  caller_id uuid,
+  receiver_id uuid,
+  room_name text,
+  statut character varying(20) default 'en_attente'::character varying,
+  date_debut timestamp with time zone,
+  date_fin timestamp with time zone,
+  duree integer default 0,
+  created_at timestamp with time zone default now(),
+  constraint appel_different CHECK ((caller_id <> receiver_id)),
+  constraint statut_appel_valide CHECK (((statut)::text = ANY ((ARRAY['en_attente'::character varying, 'en_cours'::character varying, 'termine'::character varying, 'manque'::character varying, 'refuse'::character varying])::text[]))),
+  constraint calls_pkey PRIMARY KEY (id),
+  constraint calls_room_name_key UNIQUE (room_name)
+);
+
+create table if not exists public.contacts (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid,
+  contact_user_id uuid,
+  statut character varying(20) default 'en_attente'::character varying,
+  created_at timestamp with time zone default now(),
+  constraint contact_different CHECK ((user_id <> contact_user_id)),
+  constraint statut_contact_valide CHECK (((statut)::text = ANY ((ARRAY['en_attente'::character varying, 'accepte'::character varying, 'bloque'::character varying])::text[]))),
+  constraint contacts_pkey PRIMARY KEY (id),
+  constraint contact_unique UNIQUE (user_id, contact_user_id)
+);
+
+create table if not exists public.conversation_members (
+  id uuid not null default gen_random_uuid(),
+  conversation_id uuid,
+  user_id uuid,
+  joined_at timestamp with time zone default now(),
+  constraint conversation_members_pkey PRIMARY KEY (id),
+  constraint participant_unique UNIQUE (conversation_id, user_id)
+);
+
+create table if not exists public.conversations (
+  id uuid not null default gen_random_uuid(),
+  created_by uuid,
+  created_at timestamp with time zone default now(),
+  constraint conversations_pkey PRIMARY KEY (id)
+);
+
+create table if not exists public.messages (
+  id uuid not null default gen_random_uuid(),
+  conversation_id uuid,
+  sender_id uuid,
+  contenu text not null,
+  langue_originale character varying(10) default 'fr'::character varying,
+  created_at timestamp with time zone default now(),
+  constraint langue_message_valide CHECK (((langue_originale)::text = ANY ((ARRAY['fr'::character varying, 'en'::character varying, 'es'::character varying])::text[]))),
+  constraint messages_pkey PRIMARY KEY (id)
+);
+
+create table if not exists public.profiles (
+  id uuid not null,
+  username character varying(50) not null,
+  nom character varying(100),
+  prenom character varying(100),
+  telephone character varying(20),
+  langue character varying(10) default 'fr'::character varying,
+  avatar_url text,
+  statut character varying(20) default 'hors_ligne'::character varying,
+  created_at timestamp with time zone default now(),
+  constraint langue_valide CHECK (((langue)::text = ANY ((ARRAY['fr'::character varying, 'en'::character varying, 'es'::character varying])::text[]))),
+  constraint profiles_pkey PRIMARY KEY (id),
+  constraint profiles_telephone_key UNIQUE (telephone),
+  constraint profiles_username_key UNIQUE (username)
+);
+
+create table if not exists public.voice_messages (
+  id uuid not null default gen_random_uuid(),
+  message_id uuid,
+  audio_original_url text,
+  audio_traduit_url text,
+  transcription text,
+  traduction text,
+  langue_originale character varying(10),
+  langue_destination character varying(10),
+  statut character varying(30) default 'en_attente'::character varying,
+  created_at timestamp with time zone default now(),
+  constraint statut_audio_valide CHECK (((statut)::text = ANY ((ARRAY['en_attente'::character varying, 'en_traitement'::character varying, 'termine'::character varying, 'erreur'::character varying])::text[]))),
+  constraint voice_messages_pkey PRIMARY KEY (id),
+  constraint voice_messages_message_id_key UNIQUE (message_id)
+);
+
+create table if not exists public.voice_profiles (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid,
+  voicestudio_profile_id text,
+  langue character varying(10),
+  consentement boolean default false,
+  consentement_date timestamp with time zone,
+  created_at timestamp with time zone default now(),
+  constraint voice_profiles_pkey PRIMARY KEY (id),
+  constraint voice_profiles_user_id_key UNIQUE (user_id),
+  constraint voice_profiles_voicestudio_profile_id_key UNIQUE (voicestudio_profile_id)
+);
+
+-- Clés étrangères
+alter table public.calls add constraint calls_caller_id_fkey FOREIGN KEY (caller_id) REFERENCES profiles(id);
+alter table public.calls add constraint calls_receiver_id_fkey FOREIGN KEY (receiver_id) REFERENCES profiles(id);
+alter table public.contacts add constraint contacts_contact_user_id_fkey FOREIGN KEY (contact_user_id) REFERENCES profiles(id) ON DELETE CASCADE;
+alter table public.contacts add constraint contacts_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
+alter table public.conversation_members add constraint conversation_members_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE;
+alter table public.conversation_members add constraint conversation_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
+alter table public.conversations add constraint conversations_created_by_fkey FOREIGN KEY (created_by) REFERENCES profiles(id);
+alter table public.messages add constraint messages_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE;
+alter table public.messages add constraint messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES profiles(id);
+alter table public.profiles add constraint profiles_id_fkey FOREIGN KEY (id) REFERENCES auth.users(id) ON DELETE CASCADE;
+alter table public.voice_messages add constraint voice_messages_message_id_fkey FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE;
+alter table public.voice_profiles add constraint voice_profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
