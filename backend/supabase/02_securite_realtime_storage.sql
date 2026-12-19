@@ -1,21 +1,11 @@
 -- =====================================================================
--- 02 — Sécurité (RLS), Realtime, Storage, trigger profil
--- Adapté au schéma réel : profiles, contacts, conversations,
--- conversation_members, messages, voice_messages, voice_profiles, calls
--- À exécuter UNE fois dans Supabase > SQL Editor > Run
--- Le script peut être relancé sans danger.
+-- 02 — Sécurité (RLS), Realtime, Storage, trigger profil   (version 2)
+-- Schéma : profiles, contacts, conversations, conversation_members,
+--          messages, voice_messages, voice_profiles, calls
+-- À exécuter dans Supabase > SQL Editor > Run. Réexécutable sans danger :
+-- chaque policy est précédée d'un "drop policy if exists" sur son propre nom
+-- (aucune purge globale : les policies ajoutées par d'autres sont conservées).
 -- =====================================================================
-
--- ---------------------------------------------------------------------
--- 0. Repartir propre : supprime d'anciennes policies éventuelles
--- ---------------------------------------------------------------------
-do $$
-declare r record;
-begin
-  for r in select policyname, tablename from pg_policies where schemaname = 'public' loop
-    execute format('drop policy if exists %I on public.%I', r.policyname, r.tablename);
-  end loop;
-end $$;
 
 -- ---------------------------------------------------------------------
 -- 1. Fonctions utilitaires (security definer = évite les boucles de RLS)
@@ -63,65 +53,90 @@ alter table public.calls                enable row level security;
 
 -- ---------------------------------------------------------------------
 -- 3. Policies
--- Rappel : le backend FastAPI utilise la clé service_role (elle contourne
--- la RLS) pour écrire dans voice_messages et voice_profiles.
+-- Le backend FastAPI utilise la clé service_role (elle contourne la RLS)
+-- pour écrire dans voice_messages et voice_profiles.
 -- ---------------------------------------------------------------------
 
--- profiles : tout utilisateur connecté peut chercher/lire, modifier le sien
+-- profiles : lecture large (nécessaire à la recherche de contacts), écriture sur le sien
+drop policy if exists "profiles_select" on public.profiles;
 create policy "profiles_select" on public.profiles
   for select to authenticated using (true);
+
+drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own" on public.profiles
   for insert to authenticated with check (id = auth.uid());
+
+drop policy if exists "profiles_update_own" on public.profiles;
 create policy "profiles_update_own" on public.profiles
   for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
 
 -- contacts : uniquement les siens
+drop policy if exists "contacts_all_own" on public.contacts;
 create policy "contacts_all_own" on public.contacts
   for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 -- conversations : créateur ou membre
+drop policy if exists "conversations_select" on public.conversations;
 create policy "conversations_select" on public.conversations
   for select to authenticated
   using (created_by = auth.uid() or public.is_conversation_member(id));
+
+drop policy if exists "conversations_insert" on public.conversations;
 create policy "conversations_insert" on public.conversations
   for insert to authenticated with check (created_by = auth.uid());
 
 -- conversation_members : voir les membres de ses conversations ;
 -- s'ajouter soi-même ou ajouter quelqu'un dans une conversation qu'on a créée
+drop policy if exists "members_select" on public.conversation_members;
 create policy "members_select" on public.conversation_members
   for select to authenticated
   using (user_id = auth.uid() or public.is_conversation_member(conversation_id));
+
+drop policy if exists "members_insert" on public.conversation_members;
 create policy "members_insert" on public.conversation_members
   for insert to authenticated
   with check (user_id = auth.uid() or public.is_conversation_creator(conversation_id));
 
 -- messages : lire ceux de ses conversations, envoyer en son propre nom
+drop policy if exists "messages_select" on public.messages;
 create policy "messages_select" on public.messages
   for select to authenticated using (public.is_conversation_member(conversation_id));
+
+drop policy if exists "messages_insert" on public.messages;
 create policy "messages_insert" on public.messages
   for insert to authenticated
   with check (sender_id = auth.uid() and public.is_conversation_member(conversation_id));
 
 -- voice_messages : lecture si on a accès au message lié (écriture par le backend)
+drop policy if exists "voice_messages_select" on public.voice_messages;
 create policy "voice_messages_select" on public.voice_messages
   for select to authenticated using (public.can_access_message(message_id));
 
 -- voice_profiles : voir et supprimer le sien (création/consentement via backend)
+drop policy if exists "voice_profiles_select_own" on public.voice_profiles;
 create policy "voice_profiles_select_own" on public.voice_profiles
   for select to authenticated using (user_id = auth.uid());
+
+drop policy if exists "voice_profiles_delete_own" on public.voice_profiles;
 create policy "voice_profiles_delete_own" on public.voice_profiles
   for delete to authenticated using (user_id = auth.uid());
 
 -- calls : visibles par l'appelant et le destinataire
+drop policy if exists "calls_select" on public.calls;
 create policy "calls_select" on public.calls
   for select to authenticated
   using (caller_id = auth.uid() or receiver_id = auth.uid());
+
+drop policy if exists "calls_insert" on public.calls;
 create policy "calls_insert" on public.calls
   for insert to authenticated with check (caller_id = auth.uid());
+
+drop policy if exists "calls_update" on public.calls;
 create policy "calls_update" on public.calls
   for update to authenticated
-  using (caller_id = auth.uid() or receiver_id = auth.uid());
+  using (caller_id = auth.uid() or receiver_id = auth.uid())
+  with check (caller_id = auth.uid() or receiver_id = auth.uid());
 
 -- ---------------------------------------------------------------------
 -- 4. Index utiles
@@ -151,8 +166,6 @@ end $$;
 
 -- ---------------------------------------------------------------------
 -- 6. Création automatique du profil à l'inscription
--- Les valeurs par défaut évitent de bloquer l'inscription si une colonne
--- est NOT NULL. nom/prenom/langue peuvent être passés dans les metadata.
 -- ---------------------------------------------------------------------
 create or replace function public.handle_new_user()
 returns trigger
@@ -181,18 +194,32 @@ create trigger on_auth_user_created
 
 -- ---------------------------------------------------------------------
 -- 7. Storage : bucket privé pour les notes vocales
--- Convention de chemin : <user_id>/<fichier>.m4a
+-- CONVENTION DE CHEMIN (à respecter par le backend et l'app) :
+--     <user_id>/<message_id>.m4a
+--   - <user_id>    = l'expéditeur de la note (propriétaire du dossier)
+--   - <message_id> = messages.id, ce qui relie le fichier à sa ligne en base
+-- Un utilisateur ne lit et ne supprime que SON dossier. Le destinataire
+-- obtient l'audio via une URL signée générée par le backend (service_role).
 -- ---------------------------------------------------------------------
 insert into storage.buckets (id, name, public)
 values ('voice-notes', 'voice-notes', false)
 on conflict (id) do nothing;
+
+-- Ancienne policy trop large (lecture de tout le bucket) : supprimée.
+drop policy if exists "voice_notes_read_authenticated" on storage.objects;
 
 drop policy if exists "voice_notes_upload_own_folder" on storage.objects;
 create policy "voice_notes_upload_own_folder" on storage.objects
   for insert to authenticated
   with check (bucket_id = 'voice-notes' and (storage.foldername(name))[1] = auth.uid()::text);
 
-drop policy if exists "voice_notes_read_authenticated" on storage.objects;
-create policy "voice_notes_read_authenticated" on storage.objects
+drop policy if exists "voice_notes_read_own_folder" on storage.objects;
+create policy "voice_notes_read_own_folder" on storage.objects
   for select to authenticated
-  using (bucket_id = 'voice-notes');
+  using (bucket_id = 'voice-notes' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- Droit à l'effacement : l'utilisateur supprime ses propres fichiers.
+drop policy if exists "voice_notes_delete_own_folder" on storage.objects;
+create policy "voice_notes_delete_own_folder" on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'voice-notes' and (storage.foldername(name))[1] = auth.uid()::text);
