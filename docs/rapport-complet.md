@@ -666,3 +666,150 @@ uv run python scripts/e2e_room.py demo ../bench/samples/fr_ref_16k.wav sortie.wa
 5. **Regenerer les cles** exposees en clair, et decider du sort de l'historique Git.
 6. **Verrouiller completement VoiceStudio** : redemarrer l'app pour lire
    `OMNIVOICE_API_KEY`, puis verifier qu'un client non local est refuse.
+
+---
+
+## 12. Corrections apres revue (18/12, apres verdict « bonne base, non termine »)
+
+La revue a identifie quatre points concrets. Trois sont corriges et verifies, le quatrieme
+est mesure et documente — il releve d'une decision d'equipe, pas d'une correction de code.
+
+### 12.1 BUG CRITIQUE — une traduction vide faisait prononcer le texte source
+
+**Constat de la revue** : « si Gemini renvoie une traduction vide, le code peut faire
+prononcer le texte original dans la langue source avec la voix de synthese ».
+
+**Verifie et confirme**. `translate.py` contenait :
+
+```python
+return self._extract(reponse.json()) or contenu   # <= renvoie la SOURCE si vide
+```
+
+Pire : un test verrouillait ce defaut (`test_reponse_gemini_vide_rend_le_texte_origine`
+affirmait que le resultat devait etre `"Bonjour."`). Le garde-fou de `flow.py`
+(`if not traduit.strip()`) etait donc du **code mort** : `translate()` ne rendait jamais
+une chaine vide.
+
+**Consequence reelle** : le destinataire entendait du francais avec une voix clonee, dans
+son propre appel. Plus dangereux qu'un silence, parce que cela ressemble a un
+fonctionnement normal.
+
+**Correctif** : deux refus explicites, qui remontent en `TranslationError` puis en
+`SegmentFailure` (donc **aucun audio** n'est publie) :
+
+| Cas | Traitement |
+|---|---|
+| reponse vide ou blanche | `TranslationError("traduction vide ...")` |
+| modele qui recopie la source (>= 24 caracteres) | `TranslationError("traduction inchangee ...")` |
+| texte court identique (nom propre, sigle) | accepte (seuil de longueur) |
+
+Le seuil est reglable (`refuse_identical_over`), donc desactivable si un cas legitime se
+presente. Trois tests remplacent celui qui verrouillait le bug, dont un qui verifie qu'un
+mot propre court reste accepte.
+
+**Preuve** : les deux tests echouaient avant le correctif (`DID NOT RAISE`), ils passent
+apres.
+
+### 12.2 Le parcours note vocale (chat) est construit et verifie
+
+**Constat de la revue** : « le parcours complet d'une note vocale de chat reste a confirmer
+ou a construire ».
+
+**Construit** : `pipeline/voice_note.py` + `tests/test_voice_note.py` (7 tests) + commande
+CLI. Le coeur du traitement est **le meme** que pour l'appel (meme `TranslationPipeline`)
+— seule l'enveloppe change :
+
+| | appel live | note vocale |
+|---|---|---|
+| entree | flux continu, decoupe par silence | fichier deja complet |
+| sortie | morceaux publies aussitot | fichier assemble |
+| echec | on degrade, l'appel continue | on peut refuser et le dire |
+
+```bash
+uv run python -m allo_agent note --file note_fr.wav --out note_en.wav --from fr --to en --voice cosette
+```
+
+**Verifie en reel** (moteur demarre, cles reelles) :
+
+```
+note : 19.9 s a 16000 Hz
+4/4 segments | 14.56 s d'audio | 79527 ms -> ../var/note-en.wav
+```
+
+Puis controle du contenu : la sortie retranscrite en anglais donne la traduction exacte du
+francais d'origine. Aucun audio conserve apres verification.
+
+Ce qui reste hors de ce module, volontairement : le **stockage et la livraison au
+destinataire** appartiennent a `relay`. Notre part est la transformation audio.
+
+### 12.3 Le mode sans quota ne peut plus s'activer par oubli
+
+**Constat de la revue** : « le mode sans backend peut lancer la traduction sans appliquer
+de quota ».
+
+**Corrige : ferme par defaut.** Construire un worker sans backend de quota leve maintenant
+une erreur, sauf demande explicite :
+
+```
+ValueError: aucun backend de quota : fournir relay=... ou allow_without_quota=True
+```
+
+En ligne de commande, il faut le drapeau `--sans-quota`, et le worker journalise alors un
+avertissement a chaque demarrage :
+
+```
+WARNING AUCUN QUOTA VERIFIE : mode local (ni consentement, ni quota). Essai uniquement.
+```
+
+Un oubli de configuration ne peut donc plus produire un appel traduit sans consentement ni
+quota. Test dedie ajoute.
+
+### 12.4 Latence — mesure du plancher, et conclusion
+
+**Constat de la revue** : 10,55 s avant le premier son, loin de la cible.
+
+Mesure complementaire, moteur chaud, 3 tours par longueur, timbre du catalogue :
+
+| Longueur du segment | 1er son (mediane) | Audio produit |
+|---|---|---|
+| 15 caracteres (3 mots) | **3 127 ms** | 1,44 s |
+| 30 caracteres | 5 292 ms | 2,56 s |
+| 75 caracteres | 8 614 ms | 4,40 s |
+
+**Ce que cela demontre** : il existe un **cout fixe d'environ 1,8 a 2 s** par requete de
+synthese, plus environ **90 ms par caractere**. Une phrase de trois mots coute deja 3,1 s.
+
+**La cible de 1,2 s est donc structurellement inatteignable** avec PocketTTS sur CPU avec
+clonage, quelle que soit la finesse du decoupage : le plancher est au-dessus de la cible.
+Ce n'est pas un defaut du pipeline, c'est une limite du couple moteur/materiel.
+
+Deux ameliorations concretes ont ete apportees :
+
+1. **Prechauffage du moteur** au demarrage du worker (synthese d'une phrase vide de sens,
+   audio jete). Il absorbe les ~41 s de chargement a froid : mesure **771 ms** a chaud.
+   Desactivable par `--sans-prechauffage`.
+2. **Borne de segment reglable** (`--segment-chars`, 60 par defaut pour les appels, 180
+   pour les notes), qui permet de regler le compromis sans toucher au code.
+
+**Decision qui reste a l'equipe** (aucune ligne de code ne peut la remplacer) :
+
+| Option | Effet | Cout |
+|---|---|---|
+| GPU (OmniVoice ou autre) | RTF proche de 0,1 -> cible atteignable | materiel ou location |
+| Seuil degrade documente (3 a 5 s) | produit utilisable, conversation hachée | acceptation explicite |
+| Autre moteur | depend du moteur ; `kittentts` est anglais seulement | incompatible fr/es |
+
+Recommandation, appuyee sur les chiffres : si le seuil doit tenir, c'est le GPU qu'il faut,
+pas un reglage. Si le GPU n'est pas disponible, fixer le seuil a 4 s et segmenter a 60
+caracteres, puis documenter ce choix dans `docs/decision-bench.md`.
+
+### 12.5 Etat apres corrections
+
+| Controle | Resultat |
+|---|---|
+| Tests automatises | **110 passes** (contre 100 avant revue) |
+| Bug traduction vide | corrige, prouve discriminant |
+| Note vocale | construit, verifie sur audio reel |
+| Mode sans quota | ferme par defaut, teste |
+| Latence | mesuree, plancher etabli, decision documentee |
+| Commit | **aucun** (inchange) |

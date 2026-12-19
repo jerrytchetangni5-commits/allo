@@ -164,13 +164,47 @@ async def test_traduction_refuse_une_langue_hors_perimetre():
         await trad.translate("Bonjour.", source="fr", target="de")
 
 
-async def test_reponse_gemini_vide_rend_le_texte_origine():
+async def test_reponse_gemini_vide_leve_une_erreur():
+    """Une reponse vide ne doit JAMAIS faire prononcer le texte source.
+
+    Le destinataire entendrait alors du francais dans sa propre langue, avec une voix
+    clonee : c'est pire qu'un silence, parce que cela parait fonctionner.
+    """
+
     def handler(_requete: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"candidates": [{"content": {"parts": []}}]})
 
     trad = GeminiTranslator("cle", "gemini-3.1-flash-lite", transport=transport(handler))
 
-    assert await trad.translate("Bonjour.", source="fr", target="en") == "Bonjour."
+    with pytest.raises(TranslationError) as erreur:
+        await trad.translate("Bonjour, je m'appelle Camille.", source="fr", target="en")
+
+    assert "vide" in str(erreur.value)
+
+
+async def test_reponse_gemini_identique_a_la_source_est_refusee():
+    """Un modele qui recopie la source produit le meme defaut qu'une reponse vide."""
+
+    def handler(_requete: httpx.Request) -> httpx.Response:
+        return reponse_gemini("Bonjour, je m'appelle Camille.")
+
+    trad = GeminiTranslator("cle", "gemini-3.1-flash-lite", transport=transport(handler))
+
+    with pytest.raises(TranslationError) as erreur:
+        await trad.translate("Bonjour, je m'appelle Camille.", source="fr", target="en")
+
+    assert "inchangee" in str(erreur.value)
+
+
+async def test_un_texte_court_identique_reste_accepte():
+    """Un mot propre identique d'une langue a l'autre est legitime (nom, sigle)."""
+
+    def handler(_requete: httpx.Request) -> httpx.Response:
+        return reponse_gemini("Paris")
+
+    trad = GeminiTranslator("cle", "gemini-3.1-flash-lite", transport=transport(handler))
+
+    assert await trad.translate("Paris", source="fr", target="en") == "Paris"
 
 
 async def test_erreur_http_gemini():

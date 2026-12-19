@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -30,6 +31,7 @@ from livekit import rtc
 
 from .audio import duration_s
 from .flow import AudioOut, SegmentFailure, SegmentOutcome, TranslationPipeline
+from .segmenter import Segmenter
 from .relay import Mission, NoRelay, RelayClient, RelayError
 from .utterance import UtteranceDetector, UtteranceSettings
 
@@ -131,24 +133,45 @@ class TranslationWorker:
         translator: Any,
         synthesizer: Any,
         utterance_settings: UtteranceSettings | None = None,
+        max_segment_chars: int = 180,
+        preheat: bool = True,
         relay: RelayClient | NoRelay | None = None,
         call_id: str | None = None,
+        allow_without_quota: bool = False,
     ) -> None:
         self._config = config
         self._transcriber = transcriber
         self._translator = translator
         self._synthesizer = synthesizer
         self._settings = utterance_settings or UtteranceSettings()
-        # Sans backend, on traduit quand meme : c'est le mode de developpement.
-        self._relay = relay or NoRelay(
-            source_language=config.source_language,
-            target_language=config.target_language,
-            voice=config.voice,
-        )
+        self._max_segment_chars = max_segment_chars
+        self._preheat = preheat
+
+        # Ferme par defaut : sans backend de quota, on refuse de demarrer. Un appel
+        # traduit sans verification de consentement ni de quota ne doit pas pouvoir
+        # arriver par oubli de configuration ; il faut le demander explicitement.
+        if relay is None:
+            if not allow_without_quota:
+                raise ValueError(
+                    "aucun backend de quota : fournir relay=... ou allow_without_quota=True "
+                    "(essai local explicite, sans consentement ni quota)"
+                )
+            relay = NoRelay(
+                source_language=config.source_language,
+                target_language=config.target_language,
+                voice=config.voice,
+            )
+
+        self._relay = relay
         self._call_id = call_id or config.room_name
 
     async def run(self) -> None:
         """Se connecte a la salle et traduit jusqu'a annulation de la tache.
+
+        En mode sans backend, un avertissement est journalise a chaque demarrage : un
+        essai local ne doit jamais passer pour un appel en production.
+
+        Puis :
 
         L'ordre de mission est demande **avant** toute connexion : si le backend refuse
         (pas de consentement, quota epuise, langues identiques), le worker ne rejoint pas
@@ -156,6 +179,12 @@ class TranslationWorker:
         c'est la degradation attendue, pas une erreur.
         """
         config = self._config
+
+        if isinstance(self._relay, NoRelay):
+            logger.warning(
+                "AUCUN QUOTA VERIFIE : mode local (ni consentement, ni quota). Essai uniquement."
+            )
+
         mission = await self._mission()
 
         if not mission.enabled:
@@ -210,7 +239,13 @@ class TranslationWorker:
                     target_language=mission.target_language,
                     voice=mission.voice,
                     sample_rate=config.input_sample_rate,
+                    segmenter=Segmenter(max_chars=self._max_segment_chars),
                 )
+
+                # Les etages sont ouverts : le prechauffage peut enfin parler au moteur.
+                if self._preheat:
+                    await self._prechauffer(mission)
+
                 await self._boucle(file, pipeline, source)
         finally:
             for tache in taches:
@@ -219,6 +254,28 @@ class TranslationWorker:
             logger.info("deconnecte de la salle %s", config.room_name)
 
     # ------------------------------------------------------------------ interne
+
+    async def _prechauffer(self, mission: Mission) -> None:
+        """Charge le moteur de synthese avant le premier vrai segment.
+
+        Mesure du 18/12 : le premier appel apres demarrage du moteur coute ~41 s
+        (chargement des poids). Sans prechauffage, l'auditeur du premier appel de la
+        journee subit ce silence. On synthetise donc une phrase vide de sens et on jette
+        l'audio ; ce qui reste a mesurer est le cout utile.
+        """
+        debut = time.perf_counter()
+        try:
+            async for _ in self._synthesizer.stream(
+                "Bonjour.", voice=mission.voice, language=mission.target_language
+            ):
+                pass
+        except Exception as exc:  # noqa: BLE001 - un prechauffage rate n'empeche rien
+            logger.warning("prechauffage impossible : %s", exc)
+            return
+
+        logger.info(
+            "moteur de synthese prechauffe en %.0f ms", (time.perf_counter() - debut) * 1000
+        )
 
     async def _mission(self) -> Mission:
         """Obtient l'ordre de mission ; en cas de backend muet, on refuse de traduire."""

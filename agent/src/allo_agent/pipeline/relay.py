@@ -169,7 +169,7 @@ class RelayClient:
         try:
             reponse = await self._client.get(f"{self._base_url}{chemin}", headers=self._entetes(b""))
         except httpx.HTTPError as exc:
-            raise RelayError(f"backend injoignable : {exc}") from exc
+            raise RelayError(f"backend injoignable ({type(exc).__name__}) : {exc or 'sans detail'}") from exc
 
         return self._verifier(reponse)
 
@@ -182,7 +182,7 @@ class RelayClient:
                 headers={**self._entetes(corps), "Content-Type": "application/json"},
             )
         except httpx.HTTPError as exc:
-            raise RelayError(f"backend injoignable : {exc}") from exc
+            raise RelayError(f"backend injoignable ({type(exc).__name__}) : {exc or 'sans detail'}") from exc
 
         self._verifier(reponse)
 

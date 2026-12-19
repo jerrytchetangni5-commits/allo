@@ -1,10 +1,11 @@
 """Point d'entree `python -m allo_agent`.
 
     python -m allo_agent check     # verifie que la configuration est complete
-    python -m allo_agent dev ...   # lance le worker de traduction sur une salle LiveKit
+    python -m allo_agent dev ...   # worker d'appel : traduit une salle LiveKit en direct
+    python -m allo_agent note ...  # note vocale : un fichier entre, un fichier sort
 
-Le worker est le seul mode d'execution reel : il rejoint une salle LiveKit et traduit en
-continu les pistes audio des autres participants.
+Deux modes, un seul pipeline : l'appel decoupe un flux continu, la note traite un fichier
+deja complet. Le traitement audio est le meme (voir `pipeline/flow.py`).
 """
 
 from __future__ import annotations
@@ -13,10 +14,13 @@ import argparse
 import asyncio
 import logging
 import sys
+import wave
 
 from .pipeline.relay import RelayClient
+from .pipeline.segmenter import Segmenter
 from .pipeline.transcribe import DeepgramTranscriber
 from .pipeline.translate import GeminiTranslator
+from .pipeline.voice_note import VoiceNoteError, VoiceNoteTranslator
 from .pipeline.voice_stream import VoiceStreamClient
 from .pipeline.worker import TranslationWorker, WorkerConfig
 from .settings import settings
@@ -25,45 +29,154 @@ logger = logging.getLogger("allo_agent")
 
 
 def check() -> int:
-    missing = settings.missing()
+    """Verifie que la configuration est complete (aucun appel reseau)."""
+    manquantes = settings.missing()
     print(f"allo-agent {__import__('allo_agent').__version__}")
     print(f"livekit  : {settings.livekit_url}")
     print(f"api      : {settings.api_base_url}")
     print(f"voice    : {settings.voicestudio_url}")
     print(f"gemini   : {settings.gemini_model or '(non configure)'}")
-    if missing:
-        print("cles manquantes : " + ", ".join(missing))
+    if manquantes:
+        print("cles manquantes : " + ", ".join(manquantes))
         return 1
     print("configuration complete")
     return 0
 
 
+def _client_voix() -> VoiceStreamClient:
+    """Construit le client de synthese a partir de la configuration."""
+    return VoiceStreamClient(
+        url=settings.voicestudio_ws_url,
+        api_key=settings.voicestudio_api_key,
+    )
+
+
+def _lire_wav(chemin: str) -> tuple[bytes, int]:
+    """Lit un WAV PCM16 et rend (pcm monocanal, frequence)."""
+    with wave.open(chemin, "rb") as fichier:
+        if fichier.getsampwidth() != 2:
+            raise SystemExit("WAV attendu en 16 bits")
+        canaux = fichier.getnchannels()
+        frequence = fichier.getframerate()
+        brut = fichier.readframes(fichier.getnframes())
+
+    if canaux == 1:
+        return brut, frequence
+
+    # Melange des canaux : la chaine travaille en mono.
+    pas = canaux * 2
+    mono = bytearray()
+    for i in range(0, len(brut) - pas + 1, pas):
+        total = sum(
+            int.from_bytes(brut[i + c * 2 : i + c * 2 + 2], "little", signed=True)
+            for c in range(canaux)
+        )
+        mono += int(total / canaux).to_bytes(2, "little", signed=True)
+
+    return bytes(mono), frequence
+
+
+def _ecrire_wav(chemin: str, pcm: bytes, frequence: int) -> None:
+    """Ecrit un WAV PCM16 monocanal."""
+    with wave.open(chemin, "wb") as fichier:
+        fichier.setnchannels(1)
+        fichier.setsampwidth(2)
+        fichier.setframerate(frequence)
+        fichier.writeframes(pcm)
+
+
 def _analyseur() -> argparse.ArgumentParser:
     analyseur = argparse.ArgumentParser(prog="python -m allo_agent")
-    sous = analyseur.add_subparsers(dest="commande")
+    sous_analyseurs = analyseur.add_subparsers(dest="commande")
 
-    sous.add_parser("check", help="verifie la configuration")
+    sous_analyseurs.add_parser("check", help="verifie la configuration")
 
-    dev = sous.add_parser("dev", help="lance le worker de traduction")
+    dev = sous_analyseurs.add_parser("dev", help="lance le worker d'appel (LiveKit)")
     dev.add_argument("--room", required=True, help="nom de la salle LiveKit")
-    dev.add_argument("--from", dest="source", default="fr", help="langue parlee (fr, en, es)")
-    dev.add_argument("--to", dest="target", required=True, help="langue traduite (fr, en, es)")
-    dev.add_argument(
-        "--voice",
-        required=True,
-        help="profil vocal clone (identifiant VoiceStudio) ou timbre du catalogue",
-    )
+    dev.add_argument("--from", dest="source", default="fr", help="langue parlee")
+    dev.add_argument("--to", dest="target", required=True, help="langue traduite")
+    dev.add_argument("--voice", required=True, help="profil vocal ou timbre du catalogue")
     dev.add_argument("--identity", default="allo-translator", help="nom du participant")
     dev.add_argument(
-        "--call-id",
-        default=None,
-        help="identifiant d'appel cote backend (sinon le nom de salle)",
+        "--call-id", default=None, help="identifiant d'appel cote backend (sinon la salle)"
+    )
+    dev.add_argument(
+        "--segment-chars",
+        type=int,
+        default=60,
+        help="longueur maximale d'un segment traduit (60 par defaut pour les appels)",
+    )
+    dev.add_argument(
+        "--sans-prechauffage",
+        action="store_true",
+        help="ne pas charger le moteur avant le premier segment",
+    )
+    dev.add_argument(
+        "--sans-quota",
+        action="store_true",
+        help="essai local explicite : aucune verification de consentement ni de quota",
+    )
+
+    note = sous_analyseurs.add_parser("note", help="traduit une note vocale (WAV)")
+    note.add_argument("--file", required=True, help="WAV d'entree (PCM16)")
+    note.add_argument("--out", required=True, help="WAV de sortie (24 kHz)")
+    note.add_argument("--from", dest="source", default="fr", help="langue parlee")
+    note.add_argument("--to", dest="target", required=True, help="langue traduite")
+    note.add_argument("--voice", required=True, help="profil vocal ou timbre du catalogue")
+    note.add_argument(
+        "--segment-chars", type=int, default=180, help="longueur maximale d'un segment"
     )
 
     return analyseur
 
 
+async def _note(args: argparse.Namespace) -> int:
+    """Traduit une note vocale complete et ecrit le fichier de sortie."""
+    manquantes = settings.missing()
+    if manquantes:
+        print("cles manquantes : " + ", ".join(manquantes))
+        return 1
+
+    pcm, frequence = _lire_wav(args.file)
+    print(f"note : {len(pcm) / 2 / frequence:.1f} s a {frequence} Hz")
+
+    transcriber = DeepgramTranscriber(settings.deepgram_api_key)
+    translator = GeminiTranslator(settings.gemini_api_key, settings.gemini_model)
+    flux = _client_voix()
+
+    traducteur = VoiceNoteTranslator(
+        transcriber=transcriber,
+        translator=translator,
+        synthesizer=flux,
+        source_language=args.source,
+        target_language=args.target,
+        voice=args.voice,
+        sample_rate=frequence,
+        segmenter=Segmenter(max_chars=args.segment_chars),
+    )
+
+    # Les trois etages ont un cycle de vie (clients HTTP et WebSocket) : on les ouvre
+    # ensemble et on les ferme ensemble, meme en cas d'echec.
+    async with transcriber, translator, flux:
+        try:
+            resultat = await traducteur.translate(pcm)
+        except VoiceNoteError as exc:
+            print(f"echec : {exc}")
+            return 1
+
+    _ecrire_wav(args.out, resultat.audio, 24_000)
+    print(
+        f"{resultat.segments_ok}/{resultat.segments} segments | "
+        f"{resultat.duration_s:.2f} s d'audio | {resultat.elapsed_ms:.0f} ms -> {args.out}"
+    )
+    if not resultat.complete:
+        print(f"partiel : {len(resultat.failures)} segment(s) en echec")
+
+    return 0
+
+
 async def _dev(args: argparse.Namespace) -> int:
+    """Lance le worker d'appel sur une salle LiveKit."""
     manquantes = settings.missing()
     if manquantes:
         print("cles manquantes : " + ", ".join(manquantes))
@@ -80,28 +193,40 @@ async def _dev(args: argparse.Namespace) -> int:
         identity=args.identity,
     )
 
-    # Backend metier s'il est configure ; sinon mode local (aucun quota verifie).
+    # Sans backend de quota, il faut le demander explicitement : voir --sans-quota.
     relay = None
     if settings.relay_url.strip():
         relay = RelayClient(settings.relay_url, settings.internal_api_secret)
-    else:
-        # logger et non print : la sortie standard est bufferisee et se perd quand le
-        # processus est arrete, contrairement aux journaux.
-        logger.warning("relay non configure (RELAY_URL vide) : mode local, aucun quota")
+    elif not args.sans_quota:
+        print(
+            "relay non configure : renseigner RELAY_URL, ou passer --sans-quota "
+            "pour un essai local (aucun consentement, aucun quota)"
+        )
+        return 1
+
+    transcriber = DeepgramTranscriber(settings.deepgram_api_key)
+    translator = GeminiTranslator(settings.gemini_api_key, settings.gemini_model)
+    flux = _client_voix()
 
     worker = TranslationWorker(
         config,
         relay=relay,
         call_id=args.call_id,
-        transcriber=DeepgramTranscriber(settings.deepgram_api_key),
-        translator=GeminiTranslator(settings.gemini_api_key, settings.gemini_model),
-        synthesizer=VoiceStreamClient(
-            url=settings.voicestudio_ws_url,
-            api_key=settings.voicestudio_api_key,
-        ),
+        allow_without_quota=args.sans_quota,
+        max_segment_chars=args.segment_chars,
+        preheat=not args.sans_prechauffage,
+        transcriber=transcriber,
+        translator=translator,
+        synthesizer=flux,
     )
 
-    await worker.run()
+    try:
+        await worker.run()
+    finally:
+        await transcriber.aclose()
+        await translator.aclose()
+        await flux.close()
+
     return 0
 
 
@@ -111,17 +236,20 @@ def run(argv: list[str]) -> int:
     if args.commande in (None, "check"):
         return check()
 
-    if args.commande == "dev":
-        logging.basicConfig(
-            level=logging.INFO,
-            format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
-            datefmt="%H:%M:%S",
-        )
-        try:
+    logging.basicConfig(
+        level=logging.INFO if args.commande == "dev" else logging.WARNING,
+        format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    try:
+        if args.commande == "note":
+            return asyncio.run(_note(args))
+        if args.commande == "dev":
             return asyncio.run(_dev(args))
-        except KeyboardInterrupt:
-            print("\nworker arrete.")
-            return 0
+    except KeyboardInterrupt:
+        print("\narrete.")
+        return 0
 
     return 2
 

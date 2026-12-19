@@ -31,7 +31,12 @@ _SUPPORTED = frozenset(_LANGUAGE_NAMES)
 
 
 class TranslationError(RuntimeError):
-    """Echec de traduction (reseau, quota, reponse inexploitable)."""
+    """Echec de traduction (reseau, quota, reponse inexploitable ou vide)."""
+
+
+def _normaliser(texte: str) -> str:
+    """Forme comparable d'un texte : casse et espaces neutralises."""
+    return " ".join(texte.split()).casefold()
 
 
 def language_name(code: str) -> str:
@@ -74,6 +79,7 @@ class GeminiTranslator:
         base_url: str = "https://generativelanguage.googleapis.com/v1beta",
         timeout: float = 20.0,
         temperature: float = 0.2,
+        refuse_identical_over: int | None = 24,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not cle.strip():
@@ -89,6 +95,9 @@ class GeminiTranslator:
         self._modele = modele.strip()
         self._base_url = base_url.rstrip("/")
         self._temperature = temperature
+        # Au-dela de cette longueur, une traduction identique a la source n'est pas un
+        # hasard : c'est un modele qui a recopie. `None` desactive la verification.
+        self._refuse_identical_over = refuse_identical_over
         self._client = httpx.AsyncClient(timeout=timeout, transport=transport)
 
     async def aclose(self) -> None:
@@ -110,10 +119,12 @@ class GeminiTranslator:
             target: langue de l'auditeur.
 
         Returns:
-            La traduction, sans espace superflu. Le texte d'origine si la reponse est vide.
+            La traduction, sans espace superflu.
 
         Raises:
-            TranslationError: erreur du service ou reponse inexploitable.
+            TranslationError: erreur du service, reponse vide, ou traduction identique a
+                la source. Ces deux derniers cas ne doivent **jamais** etre prononces :
+                le destinataire entendrait sa propre langue dans la voix du locuteur.
             ValueError: langue hors perimetre.
         """
         for code in (source, target):
@@ -142,12 +153,36 @@ class GeminiTranslator:
         try:
             reponse = await self._client.post(url, params={"key": self._cle}, json=corps)
         except httpx.HTTPError as exc:
-            raise TranslationError(f"Gemini injoignable : {exc}") from exc
+            raise TranslationError(
+                f"Gemini injoignable ({type(exc).__name__}) : {exc or 'sans detail'}"
+            ) from exc
 
         if reponse.status_code != 200:
             raise TranslationError(f"Gemini {reponse.status_code} : {reponse.text[:200]}")
 
-        return self._extract(reponse.json()) or contenu
+        traduit = self._extract(reponse.json())
+
+        if not traduit:
+            raise TranslationError("traduction vide : le modele n'a rien rendu")
+
+        if self._est_un_ecuh(contenu, traduit):
+            raise TranslationError(
+                "traduction inchangee : le modele a recopie le texte source"
+            )
+
+        return traduit
+
+    def _est_un_ecuh(self, source: str, traduit: str) -> bool:
+        """Vrai si le modele a rendu la source telle quelle (defaut de traduction).
+
+        Un texte identique est legitime quand il n'est fait que de noms propres ou de
+        sigles : on ne refuse donc que les textes assez longs pour exclure le hasard.
+        """
+        seuil = self._refuse_identical_over
+        if seuil is None:
+            return False
+
+        return _normaliser(source) == _normaliser(traduit) and len(_normaliser(source)) >= seuil
 
     @staticmethod
     def _extract(donnees: object) -> str:

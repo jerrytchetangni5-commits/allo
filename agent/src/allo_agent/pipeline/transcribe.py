@@ -93,7 +93,9 @@ class DeepgramTranscriber:
                 content=pcm16_to_wav(pcm, sample_rate),
             )
         except httpx.HTTPError as exc:
-            raise TranscriptionError(f"Deepgram injoignable : {exc}") from exc
+            raise TranscriptionError(
+                f"Deepgram injoignable ({type(exc).__name__}) : {exc or 'sans detail'}"
+            ) from exc
 
         if reponse.status_code != 200:
             raise TranscriptionError(

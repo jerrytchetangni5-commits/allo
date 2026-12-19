@@ -117,7 +117,11 @@ async def test_langues_et_voix_viennent_de_la_mission():
 
 async def test_sans_backend_le_mode_local_est_utilise():
     worker = TranslationWorker(
-        config(), transcriber=object(), translator=object(), synthesizer=object()
+        config(),
+        transcriber=object(),
+        translator=object(),
+        synthesizer=object(),
+        allow_without_quota=True,
     )
 
     obtenue = await worker._mission()  # noqa: SLF001
@@ -149,3 +153,14 @@ def test_config_invalide_refusee():
             target_language="en",
             voice="   ",
         )
+
+
+def test_sans_backend_ni_autorisation_refuse_de_demarrer():
+    """Un oubli de configuration ne doit jamais produire un appel sans quota."""
+
+    with pytest.raises(ValueError) as erreur:
+        TranslationWorker(
+            config(), transcriber=object(), translator=object(), synthesizer=object()
+        )
+
+    assert "quota" in str(erreur.value)
