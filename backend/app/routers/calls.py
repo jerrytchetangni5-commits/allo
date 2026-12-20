@@ -7,7 +7,12 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.deps import CurrentUser, SupabaseDep
 from app.services.livekit_tokens import build_room_name, issue_access_token
-from app.services.security import ensure_call_participant, ensure_uuid
+from app.services.security import (
+    ensure_accepted_contact,
+    ensure_call_participant,
+    ensure_no_active_call,
+    ensure_uuid,
+)
 
 router = APIRouter(prefix="/calls", tags=["calls"])
 
@@ -65,6 +70,10 @@ def create_call(body: CallCreate, user: CurrentUser, supabase: SupabaseDep) -> d
     caller_id = user["id"]
     if receiver_id == caller_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Impossible de s'appeler soi-même")
+
+    ensure_accepted_contact(supabase, caller_id, receiver_id)
+    ensure_no_active_call(supabase, caller_id)
+    ensure_no_active_call(supabase, receiver_id)
 
     receiver = supabase.table("profiles").select("id").eq("id", receiver_id).limit(1).execute()
     if not receiver.data:

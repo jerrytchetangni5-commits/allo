@@ -28,6 +28,42 @@ def ensure_member(supabase, conversation_id: str, user_id: str) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Accès refusé à cette conversation")
 
 
+def ensure_accepted_contact(supabase, user_id: str, contact_id: str) -> None:
+    for owner, target in ((user_id, contact_id), (contact_id, user_id)):
+        res = (
+            supabase.table("contacts")
+            .select("id")
+            .eq("user_id", owner)
+            .eq("contact_user_id", target)
+            .eq("statut", "accepte")
+            .limit(1)
+            .execute()
+        )
+        if res.data:
+            return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Le destinataire doit être un contact accepté",
+    )
+
+
+def ensure_no_active_call(supabase, user_id: str) -> None:
+    for column in ("caller_id", "receiver_id"):
+        res = (
+            supabase.table("calls")
+            .select("id")
+            .eq(column, user_id)
+            .in_("statut", ["en_attente", "en_cours"])
+            .limit(1)
+            .execute()
+        )
+        if res.data:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Un appel est déjà en cours",
+            )
+
+
 def ensure_call_participant(supabase, call_id: str, user_id: str) -> dict:
     res = (
         supabase.table("calls")

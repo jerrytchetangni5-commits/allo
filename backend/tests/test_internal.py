@@ -20,12 +20,24 @@ class FakeQuery:
         self.table = table
         self._data = data
         self._eq = {}
+        self._in = {}
 
     def select(self, *args):
         return self
 
     def eq(self, key, value):
         self._eq[key] = str(value)
+        return self
+
+    def in_(self, key, values):
+        self._in[key] = {str(v) for v in values}
+        return self
+
+    def order(self, *args, **kwargs):
+        return self
+
+    def lt(self, key, value):
+        self._eq[f"lt:{key}"] = str(value)
         return self
 
     def limit(self, n):
@@ -38,24 +50,42 @@ class FakeQuery:
         self._data.setdefault(self.table, []).append(row)
         return self
 
+    def update(self, payload):
+        self._payload = payload
+        return self
+
+    def delete(self):
+        self._delete = True
+        return self
+
     def execute(self):
-        if self.table == "calls":
-            rows = self._data.get("calls", [])
-            matched = [r for r in rows if all(str(r.get(k)) == v for k, v in self._eq.items())]
-            return FakeResult(matched)
-        if self.table == "profiles":
-            rows = self._data.get("profiles", [])
-            matched = [r for r in rows if all(str(r.get(k)) == v for k, v in self._eq.items())]
-            return FakeResult(matched)
-        if self.table == "voice_profiles":
-            rows = self._data.get("voice_profiles", [])
-            matched = [r for r in rows if all(str(r.get(k)) == v for k, v in self._eq.items())]
-            return FakeResult(matched)
-        if self.table == "translation_usage":
-            rows = self._data.get("translation_usage", [])
-            matched = [r for r in rows if all(str(r.get(k)) == v for k, v in self._eq.items())]
-            return FakeResult(matched)
-        return FakeResult([])
+        rows = list(self._data.get(self.table, []))
+
+        if getattr(self, "_payload", None) is not None:
+            for row in rows:
+                if self._matches(row):
+                    row.update(self._payload)
+            return FakeResult([r for r in rows if self._matches(r)])
+
+        if getattr(self, "_delete", False):
+            kept = [r for r in rows if not self._matches(r)]
+            self._data[self.table] = kept
+            return FakeResult([])
+
+        matched = [r for r in rows if self._matches(r)]
+        return FakeResult(matched)
+
+    def _matches(self, row):
+        for key, value in self._eq.items():
+            if key.startswith("lt:"):
+                if str(row.get(key[3:])) >= value:
+                    return False
+            elif str(row.get(key)) != value:
+                return False
+        for key, values in self._in.items():
+            if str(row.get(key)) not in values:
+                return False
+        return True
 
 
 class FakeSupabase:
