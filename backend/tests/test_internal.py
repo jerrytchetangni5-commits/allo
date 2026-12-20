@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import json
 import time
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -118,11 +118,23 @@ class FakeRpc:
         return FakeResult([{}])
 
 
+class FakeAuth:
+    def __init__(self, users):
+        self.users = users
+
+    def get_user(self, token):
+        user_id = self.users.get(token)
+        if not user_id:
+            raise ValueError("jeton invalide")
+        return SimpleNamespace(user=SimpleNamespace(id=user_id))
+
+
 class FakeSupabase:
     def __init__(self, data):
         self.data = data
         self.storage = FakeStorage()
         self.rpc_calls = []
+        self.auth = FakeAuth({})
 
     def table(self, name):
         return FakeQuery(name, self.data)
@@ -138,6 +150,7 @@ def make_client(data=None):
     def override():
         return fake
 
+    app.dependency_overrides.clear()
     app.dependency_overrides[supabase_client.get_supabase] = override
     return TestClient(app), fake
 
@@ -408,3 +421,45 @@ def test_update_voice_message_requires_signature(monkeypatch):
     c, _ = make_client({})
     r = c.patch(f"/internal/voice-messages/{VOICE_MESSAGE_ID}", json={"statut": "termine"})
     assert r.status_code == 401
+
+
+def test_timestamp_non_numerique_refuse(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, _ = make_client({})
+    r = c.get(
+        "/internal/calls/11111111-1111-4111-8111-111111111111/mission",
+        headers={"X-Timestamp": "abc", "X-Signature": "x"},
+    )
+    assert r.status_code == 401
+
+
+def test_usage_fallback_sans_rpc(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    monkeypatch.setattr(settings, "monthly_translation_quota_seconds", 900)
+    data = {
+        "calls": [
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "caller_id": "22222222-2222-4222-8222-222222222222",
+                "receiver_id": "33333333-3333-4333-8333-333333333333",
+                "statut": "en_cours",
+            }
+        ]
+    }
+    c, fake = make_client(data)
+
+    def broken_rpc(name, params):
+        raise RuntimeError("rpc absent")
+
+    fake.rpc = broken_rpc
+    payload = {"call_id": "11111111-1111-4111-8111-111111111111", "translated_seconds": 1}
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    r = c.post(
+        "/internal/calls/11111111-1111-4111-8111-111111111111/usage",
+        content=body,
+        headers={**signed_headers(body), "Content-Type": "application/json"},
+    )
+    assert r.status_code == 204
+    inserted = fake.data["translation_usage"][0]
+    assert inserted["seconds"] == 1
+    assert inserted["user_id"] == "22222222-2222-4222-8222-222222222222"

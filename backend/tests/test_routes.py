@@ -24,8 +24,22 @@ def make_client(data=None):
     def override_user():
         return USER
 
+    app.dependency_overrides.clear()
     app.dependency_overrides[supabase_client.get_supabase] = override_supabase
     app.dependency_overrides[get_current_user] = override_user
+    return TestClient(app), fake
+
+
+def make_client_with_auth(data=None):
+    data = data or {}
+    fake = FakeSupabase(data)
+    fake.auth.users["valid-token"] = USER["id"]
+
+    def override_supabase():
+        return fake
+
+    app.dependency_overrides.clear()
+    app.dependency_overrides[supabase_client.get_supabase] = override_supabase
     return TestClient(app), fake
 
 
@@ -204,4 +218,61 @@ def test_signed_voice_url_forbidden_for_non_member():
     data["conversation_members"] = []
     c, _ = make_client(data)
     r = c.get(f"/conversations/{CONVERSATION}/messages/{MESSAGE}/voice/url")
+    assert r.status_code == 403
+
+
+def test_signed_voice_url_falls_back_for_absolute_url():
+    data = _voice_note_data()
+    data["voice_messages"][0]["audio_traduit_url"] = "https://example.test/autre.m4a"
+    c, _ = make_client(data)
+    r = c.get(f"/conversations/{CONVERSATION}/messages/{MESSAGE}/voice/url")
+    assert r.status_code == 200
+    assert r.json()["path"] == f"{USER['id']}/{MESSAGE}.traduit.m4a"
+
+
+def test_bearer_missing_rejected():
+    c, _ = make_client_with_auth({})
+    r = c.get("/voice/profiles/me")
+    assert r.status_code == 401
+
+
+def test_bearer_invalid_rejected():
+    c, _ = make_client_with_auth({})
+    r = c.get("/voice/profiles/me", headers={"Authorization": "Bearer invalide"})
+    assert r.status_code == 401
+
+
+def test_bearer_valid_accepted():
+    data = {
+        "voice_profiles": [
+            {
+                "id": "66666666-6666-4666-8666-666666666666",
+                "user_id": USER["id"],
+                "voicestudio_profile_id": "voice-a",
+                "langue": "fr",
+                "consentement": True,
+            }
+        ]
+    }
+    c, _ = make_client_with_auth(data)
+    r = c.get("/voice/profiles/me", headers={"Authorization": "Bearer valid-token"})
+    assert r.status_code == 200
+    assert r.json()["voicestudio_profile_id"] == "voice-a"
+
+
+def test_caller_cannot_accept_own_call():
+    call_id = "11111111-1111-4111-8111-111111111111"
+    data = {
+        "calls": [
+            {
+                "id": call_id,
+                "caller_id": USER["id"],
+                "receiver_id": RECEIVER,
+                "room_name": "allo-test",
+                "statut": "en_attente",
+            }
+        ]
+    }
+    c, _ = make_client(data)
+    r = c.post(f"/calls/{call_id}/accept")
     assert r.status_code == 403
