@@ -51,6 +51,11 @@ def _call_public(row: dict) -> dict:
     }
 
 
+def _profile_language(row: dict | None) -> str:
+    language = str((row or {}).get("langue") or "").strip()
+    return language if language in {"fr", "en", "es"} else "fr"
+
+
 def _parse_dt(value) -> datetime | None:
     if value is None:
         return None
@@ -75,18 +80,29 @@ def create_call(body: CallCreate, user: CurrentUser, supabase: SupabaseDep) -> d
     ensure_no_active_call(supabase, caller_id)
     ensure_no_active_call(supabase, receiver_id)
 
-    receiver = supabase.table("profiles").select("id").eq("id", receiver_id).limit(1).execute()
+    receiver = supabase.table("profiles").select("id,langue").eq("id", receiver_id).limit(1).execute()
     if not receiver.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Destinataire introuvable")
 
+    caller = supabase.table("profiles").select("id,langue").eq("id", caller_id).limit(1).execute()
     room_name = build_room_name()
-    payload = {
+    base_payload = {
         "caller_id": caller_id,
         "receiver_id": receiver_id,
         "room_name": room_name,
         "statut": "en_attente",
     }
-    res = supabase.table("calls").insert(payload).execute()
+    decision_payload = {
+        "translation_requested": body.translation_requested,
+        "translation_enabled": body.translation_requested,
+        "translation_unavailable_reason": None if body.translation_requested else "not_requested",
+        "caller_language": _profile_language(caller.data[0] if caller.data else None),
+        "callee_language": _profile_language(receiver.data[0]),
+    }
+    try:
+        res = supabase.table("calls").insert({**base_payload, **decision_payload}).execute()
+    except Exception:
+        res = supabase.table("calls").insert(base_payload).execute()
     if not res.data:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Création de l'appel impossible")
     call = res.data[0]

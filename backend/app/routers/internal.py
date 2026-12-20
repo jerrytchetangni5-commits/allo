@@ -1,19 +1,25 @@
 import math
 from datetime import date, datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.deps import SupabaseDep
 from app.internal_auth import require_internal_signature
 from app.services.security import VOICE_MESSAGE_STATUSES, ensure_uuid
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(require_internal_signature)])
 
-# Valeurs alignées sur l'enum côté agent (docs/relay-api-interne.md).
 TranslationUnavailableReason = Literal["not_requested", "same_language", "voice_missing", "quota_exhausted"]
-VOICE_READY_STATUSES = {"termine", "ready", "active"}  # "termine" = valeur du schéma voice_messages; ready/active par précaution
+TRANSLATION_REASONS = {"not_requested", "same_language", "voice_missing", "quota_exhausted"}
+SUPPORTED_LANGUAGES = {"fr", "en", "es"}
+CALL_FULL_COLUMNS = (
+    "id,caller_id,receiver_id,statut,translation_requested,translation_enabled,"
+    "translation_unavailable_reason,caller_language,callee_language"
+)
+CALL_BASE_COLUMNS = "id,caller_id,receiver_id,statut"
 
 
 class MissionOut(BaseModel):
@@ -47,16 +53,54 @@ def _period_start() -> date:
 
 
 def _get_call(supabase, call_id: str) -> dict:
-    res = (
-        supabase.table("calls")
-        .select("id,caller_id,receiver_id,statut")
-        .eq("id", call_id)
-        .limit(1)
-        .execute()
-    )
-    if not res.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appel introuvable")
-    return res.data[0]
+    for columns in (CALL_FULL_COLUMNS, CALL_BASE_COLUMNS):
+        try:
+            res = (
+                supabase.table("calls")
+                .select(columns)
+                .eq("id", call_id)
+                .limit(1)
+                .execute()
+            )
+        except Exception:
+            continue
+        if res.data:
+            return res.data[0]
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appel introuvable")
+
+
+def _language(value: Any, fallback: str) -> str:
+    language = str(value or "").strip()
+    return language if language in SUPPORTED_LANGUAGES else fallback
+
+
+def _stored_reason(value: Any) -> str | None:
+    reason = str(value or "").strip()
+    return reason if reason in TRANSLATION_REASONS else None
+
+
+def _consume_quota(supabase, *, user_id: str, call_id: str, seconds: int, monthly_limit: int) -> None:
+    payload = {
+        "user_id": user_id,
+        "call_id": call_id,
+        "seconds": seconds,
+        "period": _period_start().isoformat(),
+    }
+    if monthly_limit > 0:
+        try:
+            supabase.rpc(
+                "consume_translation_quota",
+                {
+                    "user_id": user_id,
+                    "call_id": call_id,
+                    "seconds": seconds,
+                    "monthly_limit": monthly_limit,
+                },
+            ).execute()
+            return
+        except Exception:
+            pass
+    supabase.table("translation_usage").insert(payload).execute()
 
 
 def _get_profile(supabase, user_id: str) -> dict | None:
@@ -76,8 +120,6 @@ def _get_voice_profile(supabase, user_id: str) -> dict | None:
 
 
 def _used_seconds(supabase, user_id: str) -> int:
-    # Table translation_usage non présente dans le schéma actuel (voir DEMANDES_M3.md).
-    # On tente la lecture; si la table n'existe pas, on renvoie 0 (pas de blocage quota côté agent).
     try:
         res = (
             supabase.table("translation_usage")
@@ -124,12 +166,8 @@ def get_mission(call_id: str, supabase: SupabaseDep) -> MissionOut:
 
     caller = _get_profile(supabase, caller_id) or {}
     callee = _get_profile(supabase, receiver_id) or {}
-    source_language = (caller.get("langue") or "fr").strip() or "fr"
-    target_language = (callee.get("langue") or "fr").strip() or "fr"
-
-    # Quota (configurable). Si non configuré (0), on ne bloque pas ici car la table manque aussi;
-    # cela reste signalé via DEMANDES_M3.md.
-    from app.config import settings
+    source_language = _language(call.get("caller_language"), _language(caller.get("langue"), "fr"))
+    target_language = _language(call.get("callee_language"), _language(callee.get("langue"), "fr"))
 
     quota_limit = settings.monthly_translation_quota_seconds
     remaining = _remaining_seconds(supabase, caller_id, quota_limit) if quota_limit > 0 else float("inf")
@@ -144,6 +182,16 @@ def get_mission(call_id: str, supabase: SupabaseDep) -> MissionOut:
             voice=voice,
             remaining_seconds=max(0.0, remaining) if remaining != float("inf") else 0.0,
         )
+
+    if call.get("translation_requested") is False:
+        return refuse("not_requested")
+
+    stored_reason = _stored_reason(call.get("translation_unavailable_reason"))
+    if call.get("translation_enabled") is False:
+        return refuse(stored_reason or "not_requested")
+
+    if stored_reason in TRANSLATION_REASONS and call.get("translation_enabled") is not True:
+        return refuse(stored_reason)
 
     if source_language == target_language:
         return refuse("same_language")
@@ -183,19 +231,18 @@ def report_usage(call_id: str, body: UsageIn, supabase: SupabaseDep) -> None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Appel sans appelant")
 
     seconds = max(1, int(math.ceil(body.translated_seconds)))
-    payload = {
-        "user_id": caller_id,
-        "call_id": call_id,
-        "seconds": seconds,
-        "period": _period_start().isoformat(),
-    }
     try:
-        supabase.table("translation_usage").insert(payload).execute()
+        _consume_quota(
+            supabase,
+            user_id=caller_id,
+            call_id=call_id,
+            seconds=seconds,
+            monthly_limit=settings.monthly_translation_quota_seconds,
+        )
     except Exception as exc:
-        # Table absente (schéma actuel) ou contrainte : on ne casse pas l'appel, mais on signale.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Stockage du quota indisponible (table translation_usage manquante ? voir DEMANDES_M3.md)",
+            detail="Stockage du quota indisponible",
         ) from exc
     return None
 

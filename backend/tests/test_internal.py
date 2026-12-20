@@ -107,13 +107,28 @@ class FakeStorage:
         return self.buckets.setdefault(bucket, FakeStorageBucket())
 
 
+class FakeRpc:
+    def __init__(self, calls, name, params):
+        self.calls = calls
+        self.name = name
+        self.params = params
+
+    def execute(self):
+        self.calls.append((self.name, self.params))
+        return FakeResult([{}])
+
+
 class FakeSupabase:
     def __init__(self, data):
         self.data = data
         self.storage = FakeStorage()
+        self.rpc_calls = []
 
     def table(self, name):
         return FakeQuery(name, self.data)
+
+    def rpc(self, name, params):
+        return FakeRpc(self.rpc_calls, name, params)
 
 
 def make_client(data=None):
@@ -196,6 +211,132 @@ def test_mission_active(monkeypatch):
     assert body["voice"] == "voice-a"
     assert body["source_language"] == "fr"
     assert body["target_language"] == "en"
+
+
+def test_mission_not_requested(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    data = {
+        "calls": [
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "caller_id": "22222222-2222-4222-8222-222222222222",
+                "receiver_id": "33333333-3333-4333-8333-333333333333",
+                "statut": "en_cours",
+                "translation_requested": False,
+                "translation_enabled": False,
+                "translation_unavailable_reason": "not_requested",
+            }
+        ],
+        "profiles": [
+            {"id": "22222222-2222-4222-8222-222222222222", "langue": "fr"},
+            {"id": "33333333-3333-4333-8333-333333333333", "langue": "en"},
+        ],
+    }
+    c, _ = make_client(data)
+    r = c.get("/internal/calls/11111111-1111-4111-8111-111111111111/mission", headers=signed_headers())
+    assert r.status_code == 200
+    assert r.json()["reason"] == "not_requested"
+    assert r.json()["translation_enabled"] is False
+
+
+def test_mission_uses_stored_quota_reason(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    data = {
+        "calls": [
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "caller_id": "22222222-2222-4222-8222-222222222222",
+                "receiver_id": "33333333-3333-4333-8333-333333333333",
+                "statut": "en_cours",
+                "translation_requested": True,
+                "translation_enabled": False,
+                "translation_unavailable_reason": "quota_exhausted",
+            }
+        ],
+        "profiles": [
+            {"id": "22222222-2222-4222-8222-222222222222", "langue": "fr"},
+            {"id": "33333333-3333-4333-8333-333333333333", "langue": "en"},
+        ],
+    }
+    c, _ = make_client(data)
+    r = c.get("/internal/calls/11111111-1111-4111-8111-111111111111/mission", headers=signed_headers())
+    assert r.status_code == 200
+    assert r.json()["reason"] == "quota_exhausted"
+
+
+def test_mission_uses_call_language_snapshot(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    data = {
+        "calls": [
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "caller_id": "22222222-2222-4222-8222-222222222222",
+                "receiver_id": "33333333-3333-4333-8333-333333333333",
+                "statut": "en_cours",
+                "translation_requested": True,
+                "translation_enabled": True,
+                "caller_language": "en",
+                "callee_language": "fr",
+            }
+        ],
+        "profiles": [
+            {"id": "22222222-2222-4222-8222-222222222222", "langue": "fr"},
+            {"id": "33333333-3333-4333-8333-333333333333", "langue": "fr"},
+        ],
+        "voice_profiles": [
+            {
+                "user_id": "22222222-2222-4222-8222-222222222222",
+                "voicestudio_profile_id": "voice-a",
+                "consentement": True,
+            },
+            {
+                "user_id": "33333333-3333-4333-8333-333333333333",
+                "voicestudio_profile_id": "voice-b",
+                "consentement": True,
+            },
+        ],
+    }
+    c, _ = make_client(data)
+    r = c.get("/internal/calls/11111111-1111-4111-8111-111111111111/mission", headers=signed_headers())
+    assert r.status_code == 200
+    assert r.json()["source_language"] == "en"
+    assert r.json()["target_language"] == "fr"
+    assert r.json()["translation_enabled"] is True
+
+
+def test_usage_uses_quota_rpc(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    monkeypatch.setattr(settings, "monthly_translation_quota_seconds", 900)
+    data = {
+        "calls": [
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "caller_id": "22222222-2222-4222-8222-222222222222",
+                "receiver_id": "33333333-3333-4333-8333-333333333333",
+                "statut": "en_cours",
+            }
+        ]
+    }
+    c, fake = make_client(data)
+    payload = {"call_id": "11111111-1111-4111-8111-111111111111", "translated_seconds": 2}
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    r = c.post(
+        "/internal/calls/11111111-1111-4111-8111-111111111111/usage",
+        content=body,
+        headers={**signed_headers(body), "Content-Type": "application/json"},
+    )
+    assert r.status_code == 204
+    assert fake.rpc_calls == [
+        (
+            "consume_translation_quota",
+            {
+                "user_id": "22222222-2222-4222-8222-222222222222",
+                "call_id": "11111111-1111-4111-8111-111111111111",
+                "seconds": 2,
+                "monthly_limit": 900,
+            },
+        )
+    ]
 
 
 def test_signature_invalide_refusee(monkeypatch):

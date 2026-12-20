@@ -111,16 +111,39 @@ def test_create_call_rejects_active_call():
 def test_create_call_with_accepted_contact(monkeypatch):
     monkeypatch.setattr("app.routers.calls.issue_access_token", lambda **_: "token-de-test")
     data = {
-        "profiles": [{"id": RECEIVER}],
+        "profiles": [{"id": RECEIVER, "langue": "en"}],
         "contacts": [
             {"user_id": RECEIVER, "contact_user_id": USER["id"], "statut": "accepte"}
         ],
     }
-    c, _ = make_client(data)
-    r = c.post("/calls", json={"receiver_id": RECEIVER})
+    c, fake = make_client(data)
+    r = c.post("/calls", json={"receiver_id": RECEIVER, "translation_requested": True})
     assert r.status_code == 201
     assert r.json()["call"]["statut"] == "en_attente"
     assert r.json()["livekit"]["token"] == "token-de-test"
+    inserted = fake.data["calls"][0]
+    assert inserted["translation_requested"] is True
+    assert inserted["translation_enabled"] is True
+    assert inserted["translation_unavailable_reason"] is None
+    assert inserted["caller_language"] == "fr"
+    assert inserted["callee_language"] == "en"
+
+
+def test_create_call_persists_not_requested(monkeypatch):
+    monkeypatch.setattr("app.routers.calls.issue_access_token", lambda **_: "token-de-test")
+    data = {
+        "profiles": [{"id": RECEIVER, "langue": "en"}],
+        "contacts": [
+            {"user_id": USER["id"], "contact_user_id": RECEIVER, "statut": "accepte"}
+        ],
+    }
+    c, fake = make_client(data)
+    r = c.post("/calls", json={"receiver_id": RECEIVER})
+    assert r.status_code == 201
+    inserted = fake.data["calls"][0]
+    assert inserted["translation_requested"] is False
+    assert inserted["translation_unavailable_reason"] == "not_requested"
+
 
 
 CONVERSATION = "44444444-4444-4444-8444-444444444444"
