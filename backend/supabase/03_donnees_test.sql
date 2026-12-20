@@ -24,9 +24,10 @@ begin
   update public.profiles set prenom = 'Alice', nom = 'Test', langue = 'fr' where id = u1;
   update public.profiles set prenom = 'Bob',   nom = 'Test', langue = 'en' where id = u2;
 
-  -- Contacts réciproques
-  insert into public.contacts (user_id, contact_user_id) values (u1, u2), (u2, u1)
-  on conflict do nothing;
+  -- Contacts réciproques acceptés pour permettre le test d'appel.
+  insert into public.contacts (user_id, contact_user_id, statut)
+  values (u1, u2, 'accepte'), (u2, u1, 'accepte')
+  on conflict (user_id, contact_user_id) do update set statut = 'accepte';
 
   -- Réutilise la conversation existante entre les deux comptes s'il y en a une
   select c.id into conv

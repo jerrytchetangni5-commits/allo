@@ -72,6 +72,39 @@ def test_create_voice_profile_rejects_bad_language():
     assert r.status_code == 400
 
 
+def test_delete_voice_profile_calls_remote_before_purging_metadata(monkeypatch):
+    called = []
+
+    async def remote_delete(profile_id):
+        called.append(profile_id)
+
+    monkeypatch.setattr("app.routers.voice.delete_voice_profile", remote_delete)
+    data = {
+        "voice_profiles": [
+            {"user_id": USER["id"], "voicestudio_profile_id": "voice-a", "consentement": True}
+        ]
+    }
+    c, fake = make_client(data)
+    r = c.delete("/voice/profiles/me")
+    assert r.status_code == 204
+    assert called == ["voice-a"]
+    assert fake.data["voice_profiles"] == []
+
+
+def test_delete_voice_profile_keeps_metadata_if_remote_delete_fails(monkeypatch):
+    async def remote_delete(_profile_id):
+        from app.services.voicestudio import VoiceStudioError
+
+        raise VoiceStudioError("VoiceStudio is unavailable")
+
+    monkeypatch.setattr("app.routers.voice.delete_voice_profile", remote_delete)
+    row = {"user_id": USER["id"], "voicestudio_profile_id": "voice-a", "consentement": True}
+    c, fake = make_client({"voice_profiles": [row.copy()]})
+    r = c.delete("/voice/profiles/me")
+    assert r.status_code == 503
+    assert fake.data["voice_profiles"] == [row]
+
+
 def test_call_status_rejects_invalid_transition():
     call = {
         "id": "11111111-1111-4111-8111-111111111111",
@@ -101,11 +134,25 @@ def test_create_call_requires_accepted_contact():
     assert "contact accepté" in r.json()["detail"]
 
 
-def test_create_call_rejects_active_call():
+def test_create_call_requires_reciprocal_contact_acceptance():
     data = {
         "profiles": [{"id": RECEIVER}],
         "contacts": [
             {"user_id": USER["id"], "contact_user_id": RECEIVER, "statut": "accepte"}
+        ],
+    }
+    c, _ = make_client(data)
+    r = c.post("/calls", json={"receiver_id": RECEIVER})
+    assert r.status_code == 403
+    assert "réciproquement" in r.json()["detail"]
+
+
+def test_create_call_rejects_active_call():
+    data = {
+        "profiles": [{"id": RECEIVER}],
+        "contacts": [
+            {"user_id": USER["id"], "contact_user_id": RECEIVER, "statut": "accepte"},
+            {"user_id": RECEIVER, "contact_user_id": USER["id"], "statut": "accepte"},
         ],
         "calls": [
             {
@@ -127,7 +174,8 @@ def test_create_call_with_accepted_contact(monkeypatch):
     data = {
         "profiles": [{"id": RECEIVER, "langue": "en"}],
         "contacts": [
-            {"user_id": RECEIVER, "contact_user_id": USER["id"], "statut": "accepte"}
+            {"user_id": RECEIVER, "contact_user_id": USER["id"], "statut": "accepte"},
+            {"user_id": USER["id"], "contact_user_id": RECEIVER, "statut": "accepte"},
         ],
     }
     c, fake = make_client(data)
@@ -148,7 +196,8 @@ def test_create_call_persists_not_requested(monkeypatch):
     data = {
         "profiles": [{"id": RECEIVER, "langue": "en"}],
         "contacts": [
-            {"user_id": USER["id"], "contact_user_id": RECEIVER, "statut": "accepte"}
+            {"user_id": USER["id"], "contact_user_id": RECEIVER, "statut": "accepte"},
+            {"user_id": RECEIVER, "contact_user_id": USER["id"], "statut": "accepte"},
         ],
     }
     c, fake = make_client(data)

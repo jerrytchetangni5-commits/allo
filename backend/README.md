@@ -2,6 +2,8 @@
 
 API FastAPI pour : profils vocaux, appels LiveKit (tokens), historique/messages, notes vocales et pont interne agent <-> backend.
 
+Les routes sont exposées à la racine, sans préfixe `/api`. Certaines routes constituent encore des contrats de relais : `POST /voice/profiles` enregistre un identifiant VoiceStudio déjà existant et un booléen de consentement, sans transmettre l'empreinte ou l'enregistrement de consentement. `DELETE /voice/profiles/me` supprime d'abord le profil VoiceStudio distant, puis sa ligne Supabase. Cette suppression requiert `VOICESTUDIO_BASE_URL` et garde les métadonnées de consentement si VoiceStudio est indisponible. `POST /conversations/{id}/voice-messages` crée une ligne en attente, mais ne reçoit pas l'audio et ne lance pas le pipeline STT/traduction/TTS.
+
 ## Prérequis
 - Python 3.11+
 - Un projet Supabase avec le schéma M3 appliqué
@@ -38,7 +40,7 @@ docker compose up --build
 - `POST /voice/profiles` — enregistre un profil vocal (consentement obligatoire)
 - `GET /voice/profiles/me`
 - `DELETE /voice/profiles/me`
-- `POST /calls` — crée un appel (+ token LiveKit), vérifie contact accepté et absence d'appel actif
+- `POST /calls` — crée un appel (+ token LiveKit), vérifie l'acceptation réciproque du contact et l'absence d'appel actif
 - `GET /calls`
 - `GET /calls/{id}`
 - `POST /calls/{id}/accept` — destinataire uniquement (+ token)

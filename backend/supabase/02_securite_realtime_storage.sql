@@ -28,6 +28,53 @@ language sql stable security definer set search_path = public as $$
   );
 $$;
 
+create or replace function public.are_accepted_contacts(user_a uuid, user_b uuid)
+returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.contacts c
+    where c.statut = 'accepte'
+      and c.user_id = user_a and c.contact_user_id = user_b
+  ) and exists (
+    select 1 from public.contacts c
+    where c.statut = 'accepte'
+      and c.user_id = user_b and c.contact_user_id = user_a
+  );
+$$;
+
+create or replace function public.enforce_direct_conversation_member_limit()
+returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  current_members integer;
+begin
+  if new.conversation_id is null or new.user_id is null then
+    raise exception 'Un membre doit avoir une conversation et un utilisateur';
+  end if;
+
+  -- Sérialise les ajouts concurrents avant de vérifier la limite à deux.
+  perform pg_advisory_xact_lock(
+    hashtextextended('conversation_members:' || new.conversation_id::text, 0)
+  );
+  select count(*) into current_members
+    from public.conversation_members cm
+   where cm.conversation_id = new.conversation_id;
+  if current_members >= 2 then
+    raise exception 'Une conversation directe est limitée à deux membres'
+      using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists conversation_members_direct_limit on public.conversation_members;
+create trigger conversation_members_direct_limit
+  before insert on public.conversation_members
+  for each row execute function public.enforce_direct_conversation_member_limit();
+
+revoke all on function public.are_accepted_contacts(uuid, uuid) from public, anon;
+grant execute on function public.are_accepted_contacts(uuid, uuid) to authenticated;
+
 create or replace function public.can_access_message(msg_id uuid)
 returns boolean
 language sql stable security definer set search_path = public as $$
@@ -57,10 +104,12 @@ alter table public.calls                enable row level security;
 -- pour écrire dans voice_messages et voice_profiles.
 -- ---------------------------------------------------------------------
 
--- profiles : lecture large (nécessaire à la recherche de contacts), écriture sur le sien
+-- profiles : lecture du sien ou d'un contact accepté. La recherche globale
+-- (notamment par numéro) doit passer par un endpoint contrôlé.
 drop policy if exists "profiles_select" on public.profiles;
 create policy "profiles_select" on public.profiles
-  for select to authenticated using (true);
+  for select to authenticated
+  using (id = auth.uid() or public.are_accepted_contacts(auth.uid(), id));
 
 drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own" on public.profiles
@@ -86,8 +135,9 @@ drop policy if exists "conversations_insert" on public.conversations;
 create policy "conversations_insert" on public.conversations
   for insert to authenticated with check (created_by = auth.uid());
 
--- conversation_members : voir les membres de ses conversations ;
--- s'ajouter soi-même ou ajouter quelqu'un dans une conversation qu'on a créée
+-- conversation_members : voir les membres de ses conversations ; seul le
+-- créateur peut ajouter les participants, et ceux-ci doivent être contacts
+-- acceptés. Le trigger ci-dessus limite la conversation à deux membres.
 drop policy if exists "members_select" on public.conversation_members;
 create policy "members_select" on public.conversation_members
   for select to authenticated
@@ -96,7 +146,10 @@ create policy "members_select" on public.conversation_members
 drop policy if exists "members_insert" on public.conversation_members;
 create policy "members_insert" on public.conversation_members
   for insert to authenticated
-  with check (user_id = auth.uid() or public.is_conversation_creator(conversation_id));
+  with check (
+    public.is_conversation_creator(conversation_id)
+    and (user_id = auth.uid() or public.are_accepted_contacts(auth.uid(), user_id))
+  );
 
 -- messages : lire ceux de ses conversations, envoyer en son propre nom
 drop policy if exists "messages_select" on public.messages;
@@ -113,30 +166,25 @@ drop policy if exists "voice_messages_select" on public.voice_messages;
 create policy "voice_messages_select" on public.voice_messages
   for select to authenticated using (public.can_access_message(message_id));
 
--- voice_profiles : voir et supprimer le sien (création/consentement via backend)
+-- voice_profiles : lecture du sien. Toute suppression passe par FastAPI pour
+-- supprimer aussi l'empreinte distante dans VoiceStudio.
 drop policy if exists "voice_profiles_select_own" on public.voice_profiles;
 create policy "voice_profiles_select_own" on public.voice_profiles
   for select to authenticated using (user_id = auth.uid());
 
 drop policy if exists "voice_profiles_delete_own" on public.voice_profiles;
-create policy "voice_profiles_delete_own" on public.voice_profiles
-  for delete to authenticated using (user_id = auth.uid());
 
--- calls : visibles par l'appelant et le destinataire
+-- calls : visibles par l'appelant et le destinataire. Les écritures passent
+-- par le relais FastAPI, qui vérifie les contacts et les transitions d'état.
 drop policy if exists "calls_select" on public.calls;
 create policy "calls_select" on public.calls
   for select to authenticated
   using (caller_id = auth.uid() or receiver_id = auth.uid());
 
+-- Retire les anciennes écritures directes qui permettaient de contourner les
+-- contrôles de contact, d'appel actif et de transition du relais.
 drop policy if exists "calls_insert" on public.calls;
-create policy "calls_insert" on public.calls
-  for insert to authenticated with check (caller_id = auth.uid());
-
 drop policy if exists "calls_update" on public.calls;
-create policy "calls_update" on public.calls
-  for update to authenticated
-  using (caller_id = auth.uid() or receiver_id = auth.uid())
-  with check (caller_id = auth.uid() or receiver_id = auth.uid());
 
 -- ---------------------------------------------------------------------
 -- 4. Index utiles

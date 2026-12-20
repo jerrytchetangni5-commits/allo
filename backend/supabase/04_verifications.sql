@@ -49,8 +49,8 @@ declare
     'profiles_select', 'profiles_insert_own', 'profiles_update_own',
     'contacts_all_own', 'conversations_select', 'conversations_insert',
     'members_select', 'members_insert', 'messages_select', 'messages_insert',
-    'voice_messages_select', 'voice_profiles_select_own', 'voice_profiles_delete_own',
-    'calls_select', 'calls_insert', 'calls_update', 'translation_usage_select_own'
+    'voice_messages_select', 'voice_profiles_select_own',
+    'calls_select', 'translation_usage_select_own'
   ];
   p text;
 begin
@@ -59,7 +59,47 @@ begin
       raise exception 'POLICY MANQUANTE : %', p;
     end if;
   end loop;
-  raise notice 'OK : les 17 policies attendues existent';
+  raise notice 'OK : les 14 policies attendues existent';
+end $$;
+
+-- La suppression vocale passe par FastAPI pour inclure l'effacement VoiceStudio.
+do $$
+begin
+  if exists (select 1 from pg_policies
+             where schemaname = 'public' and tablename = 'voice_profiles'
+               and policyname = 'voice_profiles_delete_own') then
+    raise exception 'SECURITE : la suppression directe de voice_profiles contourne VoiceStudio';
+  end if;
+  raise notice 'OK : le profil vocal ne peut être supprimé que via le relais';
+end $$;
+
+-- Les appels sont écrits par FastAPI uniquement afin d'appliquer ses contrôles.
+do $$
+begin
+  if exists (select 1 from pg_policies
+             where schemaname = 'public' and tablename = 'calls'
+               and policyname in ('calls_insert', 'calls_update')) then
+    raise exception 'SECURITE : les écritures directes sur public.calls sont encore autorisées';
+  end if;
+  raise notice 'OK : les écritures d''appels passent par le relais';
+end $$;
+
+-- L'ajout de membres est limité aux conversations créées par l'utilisateur,
+-- aux contacts acceptés, et à deux membres par conversation.
+do $$
+begin
+  if to_regprocedure('public.are_accepted_contacts(uuid,uuid)') is null then
+    raise exception 'FONCTION MANQUANTE : public.are_accepted_contacts(uuid, uuid)';
+  end if;
+  if to_regprocedure('public.enforce_direct_conversation_member_limit()') is null then
+    raise exception 'FONCTION MANQUANTE : public.enforce_direct_conversation_member_limit()';
+  end if;
+  if not exists (select 1 from pg_trigger
+                 where tgname = 'conversation_members_direct_limit'
+                   and not tgisinternal) then
+    raise exception 'TRIGGER MANQUANT : conversation_members_direct_limit';
+  end if;
+  raise notice 'OK : les conversations sont réservées à deux contacts acceptés';
 end $$;
 
 -- 4. AUCUNE policy de lecture globale sur le Storage (le contrôle qui compte)

@@ -1,6 +1,6 @@
-# État des dépendances M3 (Schéma Supabase)
+# Contrat Backend ↔ Supabase (M3)
 
-Le schéma M3 est appliqué dans le projet Supabase et versionné dans `backend/supabase/05_relay_m3.sql` :
+Les objets Supabase attendus par le relais sont maintenant appliqués dans le projet Supabase, versionnés dans `backend/supabase/05_relay_m3.sql` et vérifiés par `backend/supabase/04_verifications.sql` :
 
 - table `public.translation_usage` ;
 - six colonnes de décision dans `public.calls` (`translation_requested`, `translation_enabled`, `translation_unavailable_reason`, `caller_language`, `callee_language`, `end_reason`) ;
@@ -70,4 +70,4 @@ Le backend appelle cette fonction via RPC avec sa clé `service_role`. Plusieurs
 
 ## 6. Reproduction du dépôt
 
-Le script `backend/supabase/05_relay_m3.sql` est la source de reproduction sur un projet Supabase vierge. Ce backend ne l'a pas modifié.
+Sur un projet Supabase vierge, appliquer `01_schema.sql`, `02_securite_realtime_storage.sql`, puis `05_relay_m3.sql`. Enfin, exécuter `04_verifications.sql`. Le script `03_donnees_test.sql` est facultatif et doit être exécuté après création des deux comptes Auth de test. Le backend ne modifie pas ces scripts.
