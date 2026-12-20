@@ -79,6 +79,38 @@ def _stored_reason(value: Any) -> str | None:
     return reason if reason in TRANSLATION_REASONS else None
 
 
+def _find_usage_row(supabase, *, user_id: str, call_id: str, period: str) -> dict | None:
+    res = (
+        supabase.table("translation_usage")
+        .select("id,seconds")
+        .eq("user_id", user_id)
+        .eq("call_id", call_id)
+        .eq("period", period)
+        .limit(1)
+        .execute()
+    )
+    return res.data[0] if res.data else None
+
+
+def _increment_usage(supabase, payload: dict) -> None:
+    user_id = str(payload["user_id"])
+    call_id = str(payload["call_id"])
+    period = str(payload["period"])
+    row = _find_usage_row(supabase, user_id=user_id, call_id=call_id, period=period)
+    if row:
+        total = int(row.get("seconds") or 0) + int(payload["seconds"])
+        supabase.table("translation_usage").update({"seconds": total}).eq("id", row["id"]).execute()
+        return
+    try:
+        supabase.table("translation_usage").insert(payload).execute()
+    except Exception:
+        row = _find_usage_row(supabase, user_id=user_id, call_id=call_id, period=period)
+        if not row:
+            raise
+        total = int(row.get("seconds") or 0) + int(payload["seconds"])
+        supabase.table("translation_usage").update({"seconds": total}).eq("id", row["id"]).execute()
+
+
 def _consume_quota(supabase, *, user_id: str, call_id: str, seconds: int, monthly_limit: int) -> None:
     payload = {
         "user_id": user_id,
@@ -100,7 +132,7 @@ def _consume_quota(supabase, *, user_id: str, call_id: str, seconds: int, monthl
             return
         except Exception:
             pass
-    supabase.table("translation_usage").insert(payload).execute()
+    _increment_usage(supabase, payload)
 
 
 def _get_profile(supabase, user_id: str) -> dict | None:

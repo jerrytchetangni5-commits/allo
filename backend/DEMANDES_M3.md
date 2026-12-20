@@ -1,12 +1,12 @@
 # État des dépendances M3 (Schéma Supabase)
 
-M3 a appliqué dans le projet Supabase les objets nécessaires au contrat agent <-> backend :
+Le schéma M3 est appliqué dans le projet Supabase et versionné dans `backend/supabase/05_relay_m3.sql` :
 
 - table `public.translation_usage` ;
-- colonnes de décision dans `public.calls` (`translation_requested`, `translation_enabled`, `translation_unavailable_reason`, `caller_language`, `callee_language`) ;
-- fonction `public.consume_translation_quota(user_id uuid, call_id uuid, seconds integer, monthly_limit integer)`.
+- six colonnes de décision dans `public.calls` (`translation_requested`, `translation_enabled`, `translation_unavailable_reason`, `caller_language`, `callee_language`, `end_reason`) ;
+- fonction `public.consume_translation_quota(user_id uuid, call_id uuid, seconds integer, monthly_limit integer)`, réservée à `service_role`.
 
-Ces objets ne sont pas encore présents dans les fichiers `backend/supabase/*.sql` versionnés. Le backend les détecte à l'exécution et retombe sur le schéma historique si besoin : aucune modification du schéma n'a été faite ici.
+Le backend détecte ces objets à l'exécution et garde un repli pour les projets où ils ne sont pas encore appliqués. Le fichier SQL M3 n'a pas été modifié ici.
 
 ## 1. Quota mensuel
 
@@ -55,7 +55,7 @@ consume_translation_quota(
 returns table (granted integer, remaining integer)
 ```
 
-Le backend appelle cette fonction via RPC. Si elle est absente, il insère directement une ligne dans `translation_usage` (comportement de repli).
+Le backend appelle cette fonction via RPC avec sa clé `service_role`. Plusieurs rapports par appel sont attendus : la RPC ajoute les secondes à la ligne existante (`on conflict ... do update set seconds = ...`). Le repli lit la ligne `(user_id, call_id, period)` et met à jour `seconds` par addition si elle existe, sinon il l'insère ; cela évite l'échec de `unique (user_id, call_id)` au 2ᵉ rapport.
 
 ## 4. Notes vocales et Storage
 
@@ -70,4 +70,4 @@ Le backend appelle cette fonction via RPC. Si elle est absente, il insère direc
 
 ## 6. Reproduction du dépôt
 
-Si le dépôt doit être reproductible sur un projet Supabase vierge, M3 peut versionner ces objets dans un nouveau fichier `backend/supabase/05_relay_m3.sql`. Ce backend n'a pas modifié `backend/supabase/`.
+Le script `backend/supabase/05_relay_m3.sql` est la source de reproduction sur un projet Supabase vierge. Ce backend ne l'a pas modifié.

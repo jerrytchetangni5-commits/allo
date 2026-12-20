@@ -92,7 +92,7 @@ Raisons de refus : `not_requested`, `same_language`, `voice_missing`, `quota_exh
 ```json
 {"call_id": "<uuid>", "translated_seconds": 12}
 ```
-Réponse `204`. Consommation via `consume_translation_quota` si disponible, sinon insertion directe dans `translation_usage`.
+Réponse `204`. `translated_seconds` est incrémental : l'agent peut appeler cette route plusieurs fois par appel. La RPC `consume_translation_quota` ajoute les secondes à la ligne de l'appel ; le repli met à jour la ligne existante au lieu d'en insérer une deuxième.
 
 ### `GET .../voice/url`
 Réponse `200` :
