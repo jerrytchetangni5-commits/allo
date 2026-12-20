@@ -42,10 +42,13 @@ Le script transmet les variables via `--dart-define`, sans fichier d'assets ni c
 - ✅ Écrans Connexion / Inscription (email + mot de passe, langue fr/en/es).
 - ✅ Accueil avec 4 onglets : Contacts / Chats / Historique / Paramètres.
 - ✅ Paramètres : lecture du profil + déconnexion.
+- ✅ Contacts : liste, recherche, ajout en attente.
+- ✅ Chats : liste des conversations + chat temps réel (`messages`).
+- ✅ Notes vocales : enregistrement, upload `voice-notes`, déclaration au backend,
+  lecture original/traduit via URL signée.
 
 ## Prochaines étapes (M4)
 
-1. Liste des contacts + recherche.
-2. Liste des conversations + chat texte temps réel.
-3. Notes vocales (enregistrement, upload, lecture original/traduit).
+1. Test bout en bout avec les 2 comptes de test.
+2. Corrections éventuelles et PR finale.
 
