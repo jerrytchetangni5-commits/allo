@@ -463,3 +463,42 @@ def test_usage_fallback_sans_rpc(monkeypatch):
     inserted = fake.data["translation_usage"][0]
     assert inserted["seconds"] == 1
     assert inserted["user_id"] == "22222222-2222-4222-8222-222222222222"
+
+
+def test_usage_fallback_additionne_plusieurs_rapports(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    monkeypatch.setattr(settings, "monthly_translation_quota_seconds", 900)
+    call_id = "11111111-1111-4111-8111-111111111111"
+    data = {
+        "calls": [
+            {
+                "id": call_id,
+                "caller_id": "22222222-2222-4222-8222-222222222222",
+                "receiver_id": "33333333-3333-4333-8333-333333333333",
+                "statut": "en_cours",
+            }
+        ]
+    }
+    c, fake = make_client(data)
+
+    def broken_rpc(name, params):
+        raise RuntimeError("rpc absent")
+
+    fake.rpc = broken_rpc
+
+    def report(seconds):
+        payload = {"call_id": call_id, "translated_seconds": seconds}
+        body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        return c.post(
+            f"/internal/calls/{call_id}/usage",
+            content=body,
+            headers={**signed_headers(body), "Content-Type": "application/json"},
+        )
+
+    assert report(2).status_code == 204
+    assert report(3).status_code == 204
+
+    rows = fake.data["translation_usage"]
+    assert len(rows) == 1
+    assert rows[0]["seconds"] == 5
+    assert fake.rpc_calls == []
