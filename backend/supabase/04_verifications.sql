@@ -1,7 +1,7 @@
 -- =====================================================================
 -- 04 — Vérifications (lecture seule, ne modifie rien)
 -- Lève une exception au premier écart constaté.
--- À exécuter après 01 et 02.
+-- À exécuter après 01, 02 et 05.
 -- =====================================================================
 
 -- 1. Tables attendues
@@ -9,7 +9,7 @@ do $$
 declare
   attendues text[] := array[
     'profiles', 'contacts', 'conversations', 'conversation_members',
-    'messages', 'voice_messages', 'voice_profiles', 'calls'
+    'messages', 'voice_messages', 'voice_profiles', 'calls', 'translation_usage'
   ];
   t text;
 begin
@@ -19,7 +19,7 @@ begin
       raise exception 'TABLE MANQUANTE : public.%', t;
     end if;
   end loop;
-  raise notice 'OK : les 8 tables existent';
+  raise notice 'OK : les 9 tables existent';
 end $$;
 
 -- 2. RLS active partout
@@ -30,7 +30,7 @@ declare
 begin
   foreach t in array array['profiles', 'contacts', 'conversations',
                            'conversation_members', 'messages', 'voice_messages',
-                           'voice_profiles', 'calls'] loop
+                           'voice_profiles', 'calls', 'translation_usage'] loop
     if not exists (select 1 from pg_tables
                    where schemaname = 'public' and tablename = t and rowsecurity = true) then
       non_protegees := non_protegees || t;
@@ -39,7 +39,7 @@ begin
   if array_length(non_protegees, 1) > 0 then
     raise exception 'RLS DESACTIVEE sur : %', array_to_string(non_protegees, ', ');
   end if;
-  raise notice 'OK : RLS active sur les 8 tables';
+  raise notice 'OK : RLS active sur les 9 tables';
 end $$;
 
 -- 3. Policies clés
@@ -50,7 +50,7 @@ declare
     'contacts_all_own', 'conversations_select', 'conversations_insert',
     'members_select', 'members_insert', 'messages_select', 'messages_insert',
     'voice_messages_select', 'voice_profiles_select_own', 'voice_profiles_delete_own',
-    'calls_select', 'calls_insert', 'calls_update'
+    'calls_select', 'calls_insert', 'calls_update', 'translation_usage_select_own'
   ];
   p text;
 begin
@@ -59,7 +59,7 @@ begin
       raise exception 'POLICY MANQUANTE : %', p;
     end if;
   end loop;
-  raise notice 'OK : les 16 policies attendues existent';
+  raise notice 'OK : les 17 policies attendues existent';
 end $$;
 
 -- 4. AUCUNE policy de lecture globale sur le Storage (le contrôle qui compte)
@@ -86,4 +86,41 @@ begin
     raise exception 'SECURITE : le bucket voice-notes est public';
   end if;
   raise notice 'OK : bucket voice-notes privé';
+end $$;
+
+-- 6. Colonnes de décision de traduction dans calls (contrat backend)
+do $$
+declare
+  c text;
+begin
+  foreach c in array array['translation_requested', 'translation_enabled',
+                           'translation_unavailable_reason', 'caller_language',
+                           'callee_language', 'end_reason'] loop
+    if not exists (select 1 from information_schema.columns
+                   where table_schema = 'public' and table_name = 'calls' and column_name = c) then
+      raise exception 'COLONNE MANQUANTE : public.calls.%', c;
+    end if;
+  end loop;
+  raise notice 'OK : colonnes de traduction présentes dans calls';
+end $$;
+
+-- 7. Fonction de quota : signature exacte et accès réservé au backend
+do $$
+declare
+  f regprocedure := to_regprocedure('public.consume_translation_quota(uuid,uuid,integer,integer)');
+begin
+  if f is null then
+    raise exception 'FONCTION MANQUANTE : public.consume_translation_quota(uuid, uuid, integer, integer)';
+  end if;
+  if (select pg_get_function_identity_arguments(f)) not like 'user_id uuid, call_id uuid, seconds integer, monthly_limit integer' then
+    raise exception 'NOMS DE PARAMETRES DIFFERENTS de ceux attendus par le backend : %',
+      pg_get_function_identity_arguments(f);
+  end if;
+  if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute') then
+    raise exception 'SECURITE : consume_translation_quota est exécutable par anon ou authenticated';
+  end if;
+  if not has_function_privilege('service_role', f, 'execute') then
+    raise exception 'consume_translation_quota n''est pas exécutable par service_role';
+  end if;
+  raise notice 'OK : consume_translation_quota conforme et réservée au backend';
 end $$;
