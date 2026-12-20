@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import time
 from unittest.mock import MagicMock
 
@@ -211,4 +212,58 @@ def test_horodatage_expire_refuse(monkeypatch):
         "/internal/calls/11111111-1111-4111-8111-111111111111/mission",
         headers=signed_headers(ts=int(time.time()) - 120),
     )
+    assert r.status_code == 401
+
+
+VOICE_MESSAGE_ID = "66666666-6666-4666-8666-666666666666"
+
+
+def test_update_voice_message_signed(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    data = {
+        "voice_messages": [
+            {"id": VOICE_MESSAGE_ID, "message_id": "55555555-5555-4555-8555-555555555555", "statut": "en_traitement"}
+        ]
+    }
+    c, fake = make_client(data)
+    payload = {
+        "statut": "termine",
+        "transcription": "bonjour",
+        "traduction": "hello",
+        "audio_traduit_url": "22222222-2222-4222-8222-222222222222/55555555-5555-4555-8555-555555555555.traduit.m4a",
+    }
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    r = c.patch(
+        f"/internal/voice-messages/{VOICE_MESSAGE_ID}",
+        content=body,
+        headers={**signed_headers(body), "Content-Type": "application/json"},
+    )
+    assert r.status_code == 200
+    assert r.json()["voice_message"]["statut"] == "termine"
+    assert r.json()["voice_message"]["traduction"] == "hello"
+    assert fake.data["voice_messages"][0]["statut"] == "termine"
+
+
+def test_update_voice_message_rejects_unknown_status(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    data = {
+        "voice_messages": [
+            {"id": VOICE_MESSAGE_ID, "message_id": "55555555-5555-4555-8555-555555555555", "statut": "en_attente"}
+        ]
+    }
+    c, _ = make_client(data)
+    payload = {"statut": "terminee"}
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    r = c.patch(
+        f"/internal/voice-messages/{VOICE_MESSAGE_ID}",
+        content=body,
+        headers={**signed_headers(body), "Content-Type": "application/json"},
+    )
+    assert r.status_code == 422
+
+
+def test_update_voice_message_requires_signature(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, _ = make_client({})
+    r = c.patch(f"/internal/voice-messages/{VOICE_MESSAGE_ID}", json={"statut": "termine"})
     assert r.status_code == 401

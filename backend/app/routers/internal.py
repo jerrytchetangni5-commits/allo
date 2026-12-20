@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.deps import SupabaseDep
 from app.internal_auth import require_internal_signature
-from app.services.security import ensure_uuid
+from app.services.security import VOICE_MESSAGE_STATUSES, ensure_uuid
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(require_internal_signature)])
 
@@ -29,6 +29,16 @@ class MissionOut(BaseModel):
 class UsageIn(BaseModel):
     call_id: str
     translated_seconds: int = Field(gt=0)
+
+
+class VoiceMessageUpdate(BaseModel):
+    statut: Literal["en_attente", "en_traitement", "termine", "erreur"]
+    transcription: str | None = None
+    traduction: str | None = None
+    audio_original_url: str | None = None
+    audio_traduit_url: str | None = None
+    langue_originale: str | None = Field(default=None, max_length=10)
+    langue_destination: str | None = Field(default=None, max_length=10)
 
 
 def _period_start() -> date:
@@ -188,3 +198,39 @@ def report_usage(call_id: str, body: UsageIn, supabase: SupabaseDep) -> None:
             detail="Stockage du quota indisponible (table translation_usage manquante ? voir DEMANDES_M3.md)",
         ) from exc
     return None
+
+
+def _get_voice_message(supabase, voice_message_id: str) -> dict:
+    res = (
+        supabase.table("voice_messages")
+        .select("id,message_id,statut")
+        .eq("id", voice_message_id)
+        .limit(1)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note vocale introuvable")
+    return res.data[0]
+
+
+@router.patch("/voice-messages/{voice_message_id}")
+def update_voice_message(
+    voice_message_id: str,
+    body: VoiceMessageUpdate,
+    supabase: SupabaseDep,
+) -> dict:
+    voice_message_id = ensure_uuid(voice_message_id, "voice_message_id")
+    _get_voice_message(supabase, voice_message_id)
+    if body.statut not in VOICE_MESSAGE_STATUSES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Statut invalide")
+
+    payload = body.model_dump(exclude_unset=True)
+    res = (
+        supabase.table("voice_messages")
+        .update(payload)
+        .eq("id", voice_message_id)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Mise à jour impossible")
+    return {"voice_message": res.data[0]}

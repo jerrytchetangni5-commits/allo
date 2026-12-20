@@ -9,8 +9,6 @@ from app.services.security import ensure_member, ensure_uuid
 
 router = APIRouter(prefix="/conversations", tags=["messages"])
 
-VOICE_MESSAGE_STATUSES = {"en_attente", "en_traitement", "termine", "erreur"}
-
 
 class VoiceMessageCreate(BaseModel):
     message_id: str = Field(min_length=1)

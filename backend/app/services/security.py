@@ -3,6 +3,8 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 
+VOICE_MESSAGE_STATUSES = {"en_attente", "en_traitement", "termine", "erreur"}
+
 UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 )
