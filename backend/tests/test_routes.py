@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 
+from app.config import settings
 from app.deps import get_current_user
 from app.main import app
 from app.services import supabase_client
@@ -120,3 +121,64 @@ def test_create_call_with_accepted_contact(monkeypatch):
     assert r.status_code == 201
     assert r.json()["call"]["statut"] == "en_attente"
     assert r.json()["livekit"]["token"] == "token-de-test"
+
+
+CONVERSATION = "44444444-4444-4444-8444-444444444444"
+MESSAGE = "55555555-5555-4555-8555-555555555555"
+
+
+def _voice_note_data():
+    return {
+        "conversation_members": [
+            {"conversation_id": CONVERSATION, "user_id": USER["id"]}
+        ],
+        "messages": [
+            {
+                "id": MESSAGE,
+                "conversation_id": CONVERSATION,
+                "sender_id": USER["id"],
+                "contenu": "salut",
+                "langue_originale": "fr",
+            }
+        ],
+        "voice_messages": [
+            {
+                "id": "66666666-6666-4666-8666-666666666666",
+                "message_id": MESSAGE,
+                "audio_original_url": None,
+                "audio_traduit_url": "https://example.test/voice-notes/custom.m4a",
+                "statut": "termine",
+            }
+        ],
+    }
+
+
+def test_signed_voice_url_default_path():
+    c, fake = make_client(_voice_note_data())
+    r = c.get(f"/conversations/{CONVERSATION}/messages/{MESSAGE}/voice/url?kind=original")
+    assert r.status_code == 200
+    assert r.json()["path"] == f"{USER['id']}/{MESSAGE}.m4a"
+    assert r.json()["expires_in"] == settings.signed_url_ttl_seconds
+    assert fake.storage.buckets["voice-notes"].calls == [
+        (f"{USER['id']}/{MESSAGE}.m4a", settings.signed_url_ttl_seconds)
+    ]
+
+
+def test_signed_voice_url_uses_stored_relative_path():
+    data = _voice_note_data()
+    data["voice_messages"][0]["audio_traduit_url"] = "voice-notes/custom/traduit.m4a"
+    c, fake = make_client(data)
+    r = c.get(f"/conversations/{CONVERSATION}/messages/{MESSAGE}/voice/url")
+    assert r.status_code == 200
+    assert r.json()["path"] == "custom/traduit.m4a"
+    assert fake.storage.buckets["voice-notes"].calls == [
+        ("custom/traduit.m4a", settings.signed_url_ttl_seconds)
+    ]
+
+
+def test_signed_voice_url_forbidden_for_non_member():
+    data = _voice_note_data()
+    data["conversation_members"] = []
+    c, _ = make_client(data)
+    r = c.get(f"/conversations/{CONVERSATION}/messages/{MESSAGE}/voice/url")
+    assert r.status_code == 403

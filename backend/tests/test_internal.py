@@ -88,9 +88,28 @@ class FakeQuery:
         return True
 
 
+class FakeStorageBucket:
+    def __init__(self):
+        self.calls = []
+
+    def create_signed_url(self, path, expires_in):
+        self.calls.append((path, expires_in))
+        url = f"https://signed.local/voice-notes/{path}?exp={expires_in}"
+        return {"signedURL": url, "signedUrl": url}
+
+
+class FakeStorage:
+    def __init__(self):
+        self.buckets = {}
+
+    def from_(self, bucket):
+        return self.buckets.setdefault(bucket, FakeStorageBucket())
+
+
 class FakeSupabase:
     def __init__(self, data):
         self.data = data
+        self.storage = FakeStorage()
 
     def table(self, name):
         return FakeQuery(name, self.data)

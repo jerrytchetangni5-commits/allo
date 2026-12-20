@@ -1,8 +1,9 @@
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.deps import CurrentUser, SupabaseDep
 from app.services.security import ensure_member, ensure_uuid
 
@@ -54,15 +55,10 @@ def list_messages(
     return {"items": items, "next_before": items[-1]["created_at"] if len(items) == limit else None}
 
 
-@router.get("/{conversation_id}/messages/{message_id}/voice")
-def get_voice_message(conversation_id: str, message_id: str, user: CurrentUser, supabase: SupabaseDep) -> dict:
-    conversation_id = ensure_uuid(conversation_id, "conversation_id")
-    message_id = ensure_uuid(message_id, "message_id")
-    ensure_member(supabase, conversation_id, user["id"])
-
+def _load_voice_message(supabase, conversation_id: str, message_id: str) -> tuple[dict, dict]:
     msg = (
         supabase.table("messages")
-        .select("id,conversation_id")
+        .select("id,conversation_id,sender_id")
         .eq("id", message_id)
         .eq("conversation_id", conversation_id)
         .limit(1)
@@ -80,7 +76,58 @@ def get_voice_message(conversation_id: str, message_id: str, user: CurrentUser, 
     )
     if not vm.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Aucune note vocale pour ce message")
-    return {"voice_message": vm.data[0]}
+    return msg.data[0], vm.data[0]
+
+
+def _storage_path(stored: Any, sender_id: str, message_id: str, kind: str) -> str:
+    suffix = "" if kind == "original" else ".traduit"
+    default = f"{sender_id}/{message_id}{suffix}.m4a"
+    value = str(stored or "").strip()
+    if not value:
+        return default
+
+    marker = "/voice-notes/"
+    if marker in value:
+        value = value.split(marker, 1)[1]
+    if value.startswith(("http://", "https://")):
+        return default
+
+    value = value.lstrip("/")
+    if value.startswith("voice-notes/"):
+        value = value[len("voice-notes/") :]
+    return value or default
+
+
+@router.get("/{conversation_id}/messages/{message_id}/voice")
+def get_voice_message(conversation_id: str, message_id: str, user: CurrentUser, supabase: SupabaseDep) -> dict:
+    conversation_id = ensure_uuid(conversation_id, "conversation_id")
+    message_id = ensure_uuid(message_id, "message_id")
+    ensure_member(supabase, conversation_id, user["id"])
+    _message, voice_message = _load_voice_message(supabase, conversation_id, message_id)
+    return {"voice_message": voice_message}
+
+
+@router.get("/{conversation_id}/messages/{message_id}/voice/url")
+def get_voice_url(
+    conversation_id: str,
+    message_id: str,
+    user: CurrentUser,
+    supabase: SupabaseDep,
+    kind: Literal["original", "translated"] = Query(default="translated"),
+) -> dict:
+    conversation_id = ensure_uuid(conversation_id, "conversation_id")
+    message_id = ensure_uuid(message_id, "message_id")
+    ensure_member(supabase, conversation_id, user["id"])
+
+    message, voice_message = _load_voice_message(supabase, conversation_id, message_id)
+    field = "audio_original_url" if kind == "original" else "audio_traduit_url"
+    path = _storage_path(voice_message.get(field), str(message.get("sender_id")), message_id, kind)
+
+    signed = supabase.storage.from_("voice-notes").create_signed_url(path, settings.signed_url_ttl_seconds)
+    url = signed.get("signedURL") or signed.get("signedUrl") or signed.get("signed_url")
+    if not url:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="URL signée indisponible")
+    return {"url": url, "expires_in": settings.signed_url_ttl_seconds, "path": path, "kind": kind}
 
 
 @router.post("/{conversation_id}/voice-messages", status_code=status.HTTP_201_CREATED)
