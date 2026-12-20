@@ -1,4 +1,6 @@
 .env
+!.env.example
+!.env.*.example
 *.env
 __pycache__/
 *.py[cod]
@@ -9,3 +11,26 @@ venv/
 dist/
 build/
 .DS_Store
+.vscode/
+
+# Local dependency and generated output directories
+vendor/
+node_modules/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.widget_preview/
+*.iml
+*.phpunit.result.cache
+*.log
+
+# Local platform configuration and runtime data
+**/android/local.properties
+/mobile/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+/api/bootstrap/cache/
+/api/storage/framework/
+/api/storage/logs/
+/tools/livekit/*.exe
+/bench/samples/*.wav
+/bench/results/
+/var/log/

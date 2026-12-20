@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.deps import CurrentUser, SupabaseDep
 from app.services.security import ensure_uuid
+from app.services.voicestudio import VoiceStudioError, delete_voice_profile
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 
@@ -90,6 +91,24 @@ def get_my_voice_profile(user: CurrentUser, supabase: SupabaseDep) -> VoiceProfi
 
 
 @router.delete("/profiles/me", status_code=status.HTTP_204_NO_CONTENT)
-def delete_my_voice_profile(user: CurrentUser, supabase: SupabaseDep) -> None:
+async def delete_my_voice_profile(user: CurrentUser, supabase: SupabaseDep) -> None:
+    profile = (
+        supabase.table("voice_profiles")
+        .select("voicestudio_profile_id")
+        .eq("user_id", user["id"])
+        .limit(1)
+        .execute()
+    )
+    if profile.data:
+        remote_id = str(profile.data[0].get("voicestudio_profile_id") or "").strip()
+        if remote_id:
+            try:
+                await delete_voice_profile(remote_id)
+            except VoiceStudioError as exc:
+                # Keep consent metadata until the remote biometric profile is gone.
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Suppression distante du profil vocal indisponible",
+                ) from exc
     supabase.table("voice_profiles").delete().eq("user_id", user["id"]).execute()
     return None

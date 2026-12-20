@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
 
+    voicestudio_base_url: str = ""
+    voicestudio_api_key: str = ""
+
     # Secret partagé avec l'agent (X-Signature HMAC-SHA256 du corps).
     internal_api_secret: str = ""
 

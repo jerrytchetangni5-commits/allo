@@ -1,12 +1,11 @@
-# État des dépendances M3 (Schéma Supabase)
+# Contrat Backend ↔ Supabase (M3)
 
-M3 a appliqué dans le projet Supabase les objets nécessaires au contrat agent <-> backend :
+Les objets Supabase attendus par le relais sont maintenant versionnés dans `backend/supabase/05_relay_m3.sql` et sont vérifiés par `backend/supabase/04_verifications.sql` :
 
 - table `public.translation_usage` ;
 - colonnes de décision dans `public.calls` (`translation_requested`, `translation_enabled`, `translation_unavailable_reason`, `caller_language`, `callee_language`) ;
 - fonction `public.consume_translation_quota(user_id uuid, call_id uuid, seconds integer, monthly_limit integer)`.
 
-Ces objets ne sont pas encore présents dans les fichiers `backend/supabase/*.sql` versionnés. Le backend les détecte à l'exécution et retombe sur le schéma historique si besoin : aucune modification du schéma n'a été faite ici.
 
 ## 1. Quota mensuel
 
@@ -70,4 +69,4 @@ Le backend appelle cette fonction via RPC. Si elle est absente, il insère direc
 
 ## 6. Reproduction du dépôt
 
-Si le dépôt doit être reproductible sur un projet Supabase vierge, M3 peut versionner ces objets dans un nouveau fichier `backend/supabase/05_relay_m3.sql`. Ce backend n'a pas modifié `backend/supabase/`.
+Sur un projet Supabase vierge, appliquer `01_schema.sql`, `02_securite_realtime_storage.sql`, puis `05_relay_m3.sql`. Enfin, exécuter `04_verifications.sql`. Le script `03_donnees_test.sql` est facultatif et doit être exécuté après création des deux comptes Auth de test.

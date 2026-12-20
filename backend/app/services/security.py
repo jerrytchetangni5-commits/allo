@@ -41,12 +41,11 @@ def ensure_accepted_contact(supabase, user_id: str, contact_id: str) -> None:
             .limit(1)
             .execute()
         )
-        if res.data:
-            return
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Le destinataire doit être un contact accepté",
-    )
+        if not res.data:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Le destinataire doit être un contact accepté réciproquement",
+            )
 
 
 def ensure_no_active_call(supabase, user_id: str) -> None:
