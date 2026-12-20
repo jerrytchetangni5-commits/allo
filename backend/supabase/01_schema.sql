@@ -1,5 +1,4 @@
 -- 01 — Schéma exporté depuis la base réelle
--- Pour recréer la base sur un projet Supabase VIERGE (ne pas relancer sur une base existante).
 
 create table if not exists public.calls (
   id uuid not null default gen_random_uuid(),
@@ -72,6 +71,18 @@ create table if not exists public.profiles (
   constraint profiles_username_key UNIQUE (username)
 );
 
+create table if not exists public.translation_usage (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid not null,
+  call_id uuid,
+  seconds integer not null,
+  period date not null default (date_trunc('month'::text, (now() AT TIME ZONE 'utc'::text)))::date,
+  created_at timestamp with time zone not null default now(),
+  constraint translation_usage_period_first_of_month CHECK ((period = (date_trunc('month'::text, (period)::timestamp with time zone))::date)),
+  constraint translation_usage_seconds_check CHECK ((seconds > 0)),
+  constraint translation_usage_pkey PRIMARY KEY (id)
+);
+
 create table if not exists public.voice_messages (
   id uuid not null default gen_random_uuid(),
   message_id uuid,
@@ -112,5 +123,7 @@ alter table public.conversations add constraint conversations_created_by_fkey FO
 alter table public.messages add constraint messages_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE;
 alter table public.messages add constraint messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES profiles(id);
 alter table public.profiles add constraint profiles_id_fkey FOREIGN KEY (id) REFERENCES auth.users(id) ON DELETE CASCADE;
+alter table public.translation_usage add constraint translation_usage_call_id_fkey FOREIGN KEY (call_id) REFERENCES calls(id) ON DELETE SET NULL;
+alter table public.translation_usage add constraint translation_usage_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
 alter table public.voice_messages add constraint voice_messages_message_id_fkey FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE;
 alter table public.voice_profiles add constraint voice_profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
