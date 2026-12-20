@@ -1,7 +1,11 @@
+﻿# Secrets et configuration locale
 .env
+.env.*
+*.env
 !.env.example
 !.env.*.example
-*.env
+
+# Sorties et dépendances locales
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -10,27 +14,36 @@ venv/
 *.egg-info/
 dist/
 build/
-.DS_Store
-.vscode/
-
-# Local dependency and generated output directories
+coverage/
 vendor/
 node_modules/
 .dart_tool/
 .flutter-plugins
 .flutter-plugins-dependencies
+.packages
 .widget_preview/
+.idea/
+.vscode/
 *.iml
 *.phpunit.result.cache
 *.log
+.DS_Store
+Thumbs.db
+Desktop.ini
 
-# Local platform configuration and runtime data
+# Configuration Android locale
 **/android/local.properties
 /mobile/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+
+# Données sensibles et résultats de test vocaux
+bench/results/
+bench/samples/*.wav
+bench/samples/*.mp3
+bench/vendor/
+
+# Binaires locaux et journaux
+/tools/livekit/livekit-server.exe
+/var/
 /api/bootstrap/cache/
 /api/storage/framework/
 /api/storage/logs/
-/tools/livekit/*.exe
-/bench/samples/*.wav
-/bench/results/
-/var/log/

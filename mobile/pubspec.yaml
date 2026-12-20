@@ -1,0 +1,37 @@
+name: allo
+description: "Allo : appels vocaux traduits en temps réel, restitués dans la voix de celui qui parle."
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.0.0
+
+# Aucune version n'est inventée ici : `any` laisse pub choisir des versions
+# mutuellement compatibles avec votre SDK Flutter. Après `flutter pub get`,
+# lancez `dart pub upgrade --tighten` pour écrire dans ce fichier les
+# contraintes réellement résolues, puis versionnez pubspec.lock.
+dependencies:
+  flutter:
+    sdk: flutter
+  # Textes et sémantique en français pour les widgets Material (SDK Flutter).
+  flutter_localizations:
+    sdk: flutter
+  # Gestion d'état : Notifier / NotifierProvider (API commune aux versions récentes).
+  flutter_riverpod: any
+  # Navigation déclarative avec transitions personnalisées.
+  go_router: any
+  # Fraunces (titres) et Hanken Grotesk (interface), chargées à l'exécution.
+  google_fonts: any
+  # Firebase Cloud Messaging (notifications d'appel). Non initialisé en mode démo.
+  firebase_core: any
+  firebase_messaging: any
+  # À activer à l'étape « intégration LiveKit » (voir README) :
+  # livekit_client: any
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: any
+
+flutter:
+  uses-material-design: true
