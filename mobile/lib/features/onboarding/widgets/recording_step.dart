@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -55,11 +56,13 @@ class RecordingStep extends ConsumerWidget {
           const SizedBox(height: AlloSpace.xl),
           Consumer(
             builder: (context, ref, _) {
-              final elapsed =
-                  ref.watch(onboardingProvider.select((s) => s.elapsed));
+              // Le guide suit le temps **parlé**, pas l'horloge : quand
+              // l'utilisateur s'arrête, le surlignage s'arrête aussi.
+              final spoken =
+                  ref.watch(onboardingProvider.select((s) => s.spokenElapsed));
               return ReadingGuide(
                 lines: DemoData.readingScript,
-                elapsed: elapsed,
+                elapsed: spoken,
                 active: phase == RecordingPhase.recording ||
                     phase == RecordingPhase.paused,
               );
@@ -129,10 +132,26 @@ class _TimerPanel extends ConsumerWidget {
     final remaining = policy.minimum.inSeconds - elapsed.inSeconds;
     final recordingNow =
         phase == RecordingPhase.recording || phase == RecordingPhase.paused;
+    final micLevel = ref.watch(onboardingProvider.select((s) => s.micLevel));
+    final isSpeaking = ref.watch(onboardingProvider.select((s) => s.isSpeaking));
+    final spoken = ref.watch(onboardingProvider.select((s) => s.spokenElapsed));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Diagnostic de mise au point : n'apparaît qu'en compilation debug.
+        // Il dit le niveau micro réel et le temps effectivement parlé, seules
+        // données qui permettent de régler la détection sur un appareil donné.
+        if (kDebugMode && recordingNow)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AlloSpace.xs),
+            child: Text(
+              'mic ${micLevel.toStringAsFixed(2)} · '
+              '${isSpeaking ? "parle" : "silence"} · '
+              'parlé ${spoken.inMilliseconds ~/ 1000}s',
+              style: AlloText.caption.copyWith(color: AlloColors.mist),
+            ),
+          ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
