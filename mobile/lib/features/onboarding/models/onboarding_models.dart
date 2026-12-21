@@ -36,6 +36,11 @@ class OnboardingState {
     this.phase = RecordingPhase.ready,
     this.fault,
     this.elapsed = Duration.zero,
+    this.spokenElapsed = Duration.zero,
+    this.recordedDuration,
+    this.recordedPath,
+    this.micLevel = 0,
+    this.isSpeaking = false,
     this.previewLanguage = Language.fr,
     this.previewStatus = PreviewStatus.loading,
     this.previewClip,
@@ -53,7 +58,27 @@ class OnboardingState {
   final bool consent;
   final RecordingPhase phase;
   final RecordingFault? fault;
+
+  /// Temps d'enregistrement (horloge). Sert au chronomètre.
   final Duration elapsed;
+
+  /// Temps pendant lequel l'utilisateur a **réellement parlé** (niveau micro
+  /// au-dessus du seuil). C'est lui qui rythme le texte à lire : quand la voix
+  /// s'arrête, le surlignage s'arrête aussi.
+  final Duration spokenElapsed;
+
+  /// Durée définitive de l'échantillon validé (celle du fichier audio).
+  final Duration? recordedDuration;
+
+  /// Chemin local de l'échantillon, pour pouvoir le réécouter.
+  final String? recordedPath;
+
+  /// Dernier niveau micro normalisé (0-1), affiché en mode debug.
+  final double micLevel;
+
+  /// Vrai quand la voix est effectivement détectée.
+  final bool isSpeaking;
+
   final Language previewLanguage;
   final PreviewStatus previewStatus;
   final PreviewClip? previewClip;
@@ -72,6 +97,11 @@ class OnboardingState {
     RecordingFault? fault,
     bool clearFault = false,
     Duration? elapsed,
+    Duration? spokenElapsed,
+    Duration? recordedDuration,
+    String? recordedPath,
+    double? micLevel,
+    bool? isSpeaking,
     Language? previewLanguage,
     PreviewStatus? previewStatus,
     PreviewClip? previewClip,
@@ -89,6 +119,11 @@ class OnboardingState {
       phase: phase ?? this.phase,
       fault: clearFault ? null : (fault ?? this.fault),
       elapsed: elapsed ?? this.elapsed,
+      spokenElapsed: spokenElapsed ?? this.spokenElapsed,
+      recordedDuration: recordedDuration ?? this.recordedDuration,
+      recordedPath: recordedPath ?? this.recordedPath,
+      micLevel: micLevel ?? this.micLevel,
+      isSpeaking: isSpeaking ?? this.isSpeaking,
       previewLanguage: previewLanguage ?? this.previewLanguage,
       previewStatus: previewStatus ?? this.previewStatus,
       previewClip: clearClip ? null : (previewClip ?? this.previewClip),
