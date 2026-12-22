@@ -14,6 +14,12 @@ abstract final class AlloConfig {
   static const String debugAuthToken =
       String.fromEnvironment('ALLO_AUTH_TOKEN', defaultValue: '');
 
+  /// `--dart-define=ALLO_TEST_CALL_ID=<uuid>` : raccourci de développement.
+  /// Au lancement, l'application entre directement dans cet appel sans passer
+  /// par l'écran « appel entrant ». À retirer une fois le flux réel câblé.
+  static const String testCallId =
+      String.fromEnvironment('ALLO_TEST_CALL_ID', defaultValue: '');
+
   /// Vrai si un appel réel est possible (service + adresse + jeton).
   static bool get canMakeRealCalls =>
       realCalls && apiBaseUrl.isNotEmpty && debugAuthToken.isNotEmpty;
