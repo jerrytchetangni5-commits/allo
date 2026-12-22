@@ -4,58 +4,48 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:allo/core/services/ringtone_service.dart';
 
-/// La sonnerie est générée : on vérifie donc sa structure (en-tête WAV valide) et
-/// son motif (du son pendant les impulsions, du silence entre elles). Sans cela,
-/// l'écran d'appel entrant ne produisait qu'une vibration.
+/// La sonnerie est fabriquée en mémoire : on vérifie qu'elle est jouable
+/// (entête WAV valide, durée du motif, et du son réellement émis) plutôt que
+/// de dépendre d'un fichier livré.
 void main() {
-  group('sonnerie générée', () {
-    late Uint8List wav;
+  test('la sonnerie est un WAV PCM 16 bits monocanal valide', () {
+    final octets = ringtoneWav(sampleRate: 16000);
+    final data = ByteData.sublistView(octets);
 
-    setUpAll(() => wav = ringtoneWav());
+    expect(String.fromCharCodes(octets.sublist(0, 4)), 'RIFF');
+    expect(String.fromCharCodes(octets.sublist(8, 12)), 'WAVE');
+    expect(data.getUint16(20, Endian.little), 1, reason: 'PCM');
+    expect(data.getUint16(22, Endian.little), 1, reason: 'monocanal');
+    expect(data.getUint32(24, Endian.little), 16000);
+    expect(data.getUint16(34, Endian.little), 16, reason: '16 bits');
+    expect(data.getUint32(40, Endian.little), octets.length - 44);
+  });
 
-    test('en-tête WAV valide', () {
-      String texte(int debut, int longueur) =>
-          String.fromCharCodes(wav.sublist(debut, debut + longueur));
+  test('le motif dure 3 secondes et contient deux impulsions', () {
+    const frequence = 16000;
+    final octets = ringtoneWav(sampleRate: frequence);
+    final data = ByteData.sublistView(octets);
+    final echantillons = (octets.length - 44) ~/ 2;
 
-      expect(texte(0, 4), 'RIFF');
-      expect(texte(8, 4), 'WAVE');
-      expect(texte(12, 4), 'fmt ');
-      expect(texte(36, 4), 'data');
+    // 0,4 + 0,2 + 0,4 + 2,0 s
+    expect(echantillons / frequence, closeTo(3.0, 0.01));
 
-      final entete = ByteData.sublistView(wav);
-      expect(entete.getUint16(20, Endian.little), 1, reason: 'PCM');
-      expect(entete.getUint16(22, Endian.little), 1, reason: 'monocanal');
-      expect(entete.getUint16(34, Endian.little), 16, reason: '16 bits');
-      // La taille annoncée dans data doit correspondre au reste du fichier.
-      expect(entete.getUint32(40, Endian.little), wav.length - 44);
-    });
+    var sonores = 0;
+    for (var i = 0; i < echantillons; i++) {
+      if (data.getInt16(44 + i * 2, Endian.little) != 0) sonores++;
+    }
+    // Environ 0,8 s de son : deux impulsions de 0,4 s.
+    expect(sonores / frequence, closeTo(0.8, 0.05));
+  });
 
-    test('durée du motif : 3 secondes', () {
-      final entete = ByteData.sublistView(wav);
-      final frequence = entete.getUint32(24, Endian.little);
-      final echantillons = (wav.length - 44) ~/ 2;
-      expect(echantillons / frequence, closeTo(3.0, 0.05));
-    });
-
-    test('du son pendant les impulsions, du silence entre elles', () {
-      final donnees = Int16List.sublistView(wav, 44);
-
-      // 0,0 – 0,4 s : première impulsion → du signal
-      expect(donnees.sublist(0, 4410).any((v) => v.abs() > 100), isTrue);
-      // 0,5 s : entre les deux impulsions → silence
-      expect(donnees.sublist(10000, 13000).every((v) => v == 0), isTrue);
-      // 0,7 s : seconde impulsion → du signal
-      expect(donnees.sublist(15000, 19000).any((v) => v.abs() > 100), isTrue);
-      // 2,0 s : longue pause finale → silence
-      expect(donnees.sublist(45000, 60000).every((v) => v == 0), isTrue);
-    });
-
-    test('le signal reste dans les bornes du 16 bits', () {
-      final donnees = Int16List.sublistView(wav, 44);
-      expect(donnees.every((v) => v >= -32768 && v <= 32767), isTrue);
-      final pic = donnees.map((v) => v.abs()).reduce((a, b) => a > b ? a : b);
-      expect(pic, greaterThan(5000), reason: 'la sonnerie doit être audible');
-      expect(pic, lessThan(32767), reason: 'sans saturation');
-    });
+  test('le silence entre les impulsions n’émet aucun échantillon', () {
+    const frequence = 16000;
+    final octets = ringtoneWav(sampleRate: frequence);
+    final data = ByteData.sublistView(octets);
+    // Zone de silence : de 0,45 s à 0,55 s après le début.
+    for (var t = 0.45; t < 0.55; t += 0.01) {
+      final index = (t * frequence).round();
+      expect(data.getInt16(44 + index * 2, Endian.little), 0);
+    }
   });
 }

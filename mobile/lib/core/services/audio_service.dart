@@ -100,6 +100,132 @@ class SimulatedLevelSource implements AudioLevelSource {
   }
 }
 
+/// Niveaux réels du micro, convertis en « présence de voix » 0–1.
+///
+/// Le seuil de voix n'est pas une constante : il suit le pic récent de la voix
+/// et reste borné entre deux planchers, sinon deux défauts apparaissent :
+///  * le souffle d'une pièce calme (≈ -60 dBFS) passe pour de la parole et le
+///    texte défile alors que personne ne lit ;
+///  * une voix douce ou un micro peu sensible ne franchit jamais un seuil fixe.
+///
+/// Le niveau émis vaut donc 0 tant qu'aucune voix n'est détectée, puis suit la
+/// dynamique de la voix au-dessus du seuil. C'est ce niveau qui anime le
+/// faisceau audio et fait avancer le texte à lire.
+class MicrophoneLevelSource implements AudioLevelSource {
+  MicrophoneLevelSource({
+    this.relativeDbfs = 20,
+    this.lowestThresholdDbfs = -52,
+    this.highestThresholdDbfs = -36,
+    this.ambientMarginDbfs = 8,
+    this.releaseDbfs = 6,
+    this.peakFallPerFrameDbfs = 0.25,
+    this.spanDbfs = 24,
+  });
+
+  /// Écart exigé entre le pic récent de la voix et le seuil de détection.
+  final double relativeDbfs;
+
+  /// Seuil mini (pièce silencieuse, voix lointaine : on reste sensible).
+  final double lowestThresholdDbfs;
+
+  /// Seuil maxi (pièce bruyante : on ne descend pas plus bas).
+  final double highestThresholdDbfs;
+
+  /// Écart mini entre le bruit ambiant estimé et le seuil de détection.
+  final double ambientMarginDbfs;
+
+  /// Marge d'hystérésis : une fois la voix détectée, il faut descendre de
+  /// [releaseDbfs] sous le seuil pour la considérer finie.
+  final double releaseDbfs;
+
+  /// Vitesse de retombée du pic de voix, par trame (≈ 80 ms) : le seuil
+  /// redescend donc doucement quand on se tait, jamais pendant qu'on parle.
+  final double peakFallPerFrameDbfs;
+
+  /// Étendue en dB au-dessus du seuil qui mène au niveau 1.
+  final double spanDbfs;
+
+  final StreamController<double> _controller =
+      StreamController<double>.broadcast();
+  double _level = 0;
+  double _peak = -90;
+  double? _ambient;
+  bool _speaking = false;
+
+  /// Dernier niveau connu (pour un affichage immédiat).
+  double get level => _level;
+
+  /// Vrai si la dernière mesure ressemble à de la voix.
+  bool get speaking => _speaking;
+
+  /// Bruit ambiant estimé, en dBFS (diagnostic).
+  double get ambientDbfs => _ambient ?? _peak;
+
+  /// Seuil courant de détection, en dBFS (utile pour diagnostiquer).
+  double get thresholdDbfs {
+    final relative = _peak - relativeDbfs;
+    final ambient = ambientDbfs + ambientMarginDbfs;
+    return math.max(
+      lowestThresholdDbfs,
+      math.min(highestThresholdDbfs, math.max(relative, ambient)),
+    );
+  }
+
+  @override
+  bool get isSimulated => false;
+
+  @override
+  Stream<double> get levels => _controller.stream;
+
+  /// Pousse une mesure du micro en décibels (typiquement -60 à 0 dBFS).
+  void pushDbfs(double dbfs) {
+    if (!dbfs.isFinite) return;
+    final value = dbfs.clamp(-90.0, 0.0).toDouble();
+
+    // Le pic monte instantanément avec la voix et redescend lentement quand
+    // on se tait : le seuil suit ainsi le niveau réel de celui qui parle.
+    if (value > _peak) {
+      _peak = value;
+    } else {
+      _peak = math.max(lowestThresholdDbfs, _peak - peakFallPerFrameDbfs);
+    }
+
+    final threshold = thresholdDbfs;
+    if (value >= threshold) {
+      _speaking = true;
+    } else if (value < threshold - releaseDbfs) {
+      _speaking = false;
+    }
+
+    // Le bruit ambiant s'estime hors parole : sinon la voix elle-même
+    // relèverait le plancher et finirait par passer pour du silence.
+    if (!_speaking) {
+      final ambient = _ambient;
+      final alpha = ambient == null || value < ambient ? 0.08 : 0.05;
+      _ambient = ambient == null ? value : ambient + (value - ambient) * alpha;
+      _peak = math.max(value, _peak - peakFallPerFrameDbfs);
+      // Silence, souffle, bruit de fond : rien ne fait avancer le texte.
+      pushLevel(0);
+      return;
+    }
+
+    final normalized = ((value - threshold) / spanDbfs).clamp(0.0, 1.0);
+    final level = math.pow(normalized, 0.7).toDouble();
+    // Pendant la voix, on garde un minimum non nul : c'est lui qui alimente la
+    // mémoire de fin de phrase du suivi de texte.
+    pushLevel(math.max(level, 0.12));
+  }
+
+  void pushLevel(double level) {
+    final value = level.clamp(0.0, 1.0).toDouble();
+    _level = value;
+    if (!_controller.isClosed) _controller.add(value);
+  }
+
+  @override
+  void dispose() => _controller.close();
+}
+
 /// Source pilotée à la main (tests, démonstrations ciblées).
 class ManualLevelSource implements AudioLevelSource {
   ManualLevelSource({this.simulated = true});

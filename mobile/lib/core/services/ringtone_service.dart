@@ -3,18 +3,15 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:audioplayers/audioplayers.dart';
+import 'package:just_audio/just_audio.dart';
 
 /// Sonnerie d'appel entrant, générée à la volée.
 ///
-/// Pourquoi générer le son plutôt que livrer un fichier : aucun asset à versionner,
-/// aucune licence audio à gérer, et le profil de la sonnerie est testable (voir
-/// `test/ringtone_test.dart`). Le motif reproduit une sonnerie d'appel classique :
-/// deux impulsions rapprochées, puis un silence.
-Uint8List ringtoneWav({
-  int sampleRate = 22100,
-  double loudness = 0.35,
-}) {
+/// Pourquoi générer le son plutôt que livrer un fichier : aucun asset à
+/// versionner, aucune licence audio à gérer, et le motif reste testable (voir
+/// `test/ringtone_test.dart`). Le motif reproduit une sonnerie d'appel
+/// classique : deux impulsions rapprochées, puis un silence.
+Uint8List ringtoneWav({int sampleRate = 22100, double loudness = 0.35}) {
   // Motif : 0,4 s de sonnerie, 0,2 s de silence, 0,4 s de sonnerie, 2 s de pause.
   const motif = <double>[0.4, 0.2, 0.4, 2.0];
   const frequences = <double>[440.0, 480.0]; // tonalité d'appel européenne
@@ -77,38 +74,44 @@ Uint8List _envelopperWav(Int16List echantillons, int sampleRate) {
 
 /// Joue la sonnerie en boucle tant que l'appel sonne.
 ///
-/// Avant ce service, l'écran d'appel entrant ne produisait **qu'une vibration** :
-/// aucune sonnerie n'existait dans le code, d'où l'impression de « rien ».
+/// Sans ce service, l'écran d'appel entrant ne produisait qu'une vibration :
+/// aucun son n'existait dans le code, d'où l'impression de « rien ».
 class RingtonePlayer {
   RingtonePlayer({AudioPlayer? player}) : _player = player ?? AudioPlayer();
 
   final AudioPlayer _player;
   String? _chemin;
+  bool _joue = false;
+
+  bool get isPlaying => _joue;
 
   /// Démarre la sonnerie (idempotent : un second appel ne la superpose pas).
   Future<void> start() async {
-    if (_chemin != null) return;
+    if (_joue) return;
     try {
-      final fichier = File(
-        '${Directory.systemTemp.path}/allo_ringtone.wav',
-      );
+      final fichier = File('${Directory.systemTemp.path}/allo_ringtone.wav');
       if (!fichier.existsSync()) {
         await fichier.writeAsBytes(ringtoneWav(), flush: true);
       }
-      _chemin = fichier.path;
-      await _player.setReleaseMode(ReleaseMode.loop);
-      await _player.play(DeviceFileSource(_chemin!));
+      _chemin ??= fichier.path;
+      await _player.setLoopMode(LoopMode.one);
+      await _player.setVolume(1);
+      await _player.setFilePath(_chemin!);
+      _joue = true;
+      unawaited(_player.play());
     } catch (_) {
-      // Pas de sortie audio disponible : la vibration reste, on ne bloque pas l'appel.
-      _chemin = null;
+      // Pas de sortie audio disponible : la vibration reste, on ne bloque pas.
+      _joue = false;
     }
   }
 
   /// Arrête la sonnerie (réponse, refus, ou sortie de l'écran).
   Future<void> stop() async {
-    if (_chemin == null) return;
+    if (!_joue) return;
+    _joue = false;
     try {
-      await _player.stop();
+      await _player.pause();
+      await _player.seek(Duration.zero);
     } catch (_) {
       // Un lecteur déjà arrêté ne doit pas faire échouer la navigation.
     }

@@ -1,4 +1,4 @@
-import time
+from datetime import timedelta
 from uuid import uuid4
 
 from livekit import api
@@ -22,6 +22,6 @@ def issue_access_token(*, room_name: str, identity: str, name: str, ttl_seconds:
         .with_identity(identity)
         .with_name(name)
         .with_grants(grants)
-        .with_ttl(ttl_seconds)
+        .with_ttl(timedelta(seconds=ttl_seconds))
     )
     return token.to_jwt()

@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
-import 'package:audioplayers/audioplayers.dart';
+import 'package:just_audio/just_audio.dart';
 
 import 'package:allo/core/models/language.dart';
 import 'package:allo/core/models/voice_models.dart';
+import 'package:allo/core/services/voice_analysis.dart';
 
 /// Aperçu de la voix synthétisée, indépendant de l'enregistrement pour
 /// pouvoir brancher le vrai moteur de synthèse sans toucher à l'interface.
@@ -12,13 +14,9 @@ abstract class VoicePreviewService {
 
   /// Prépare (ou récupère) l'aperçu dans la langue demandée.
   ///
-  /// [duration] et [audioPath] viennent de l'enregistrement réel : quand ils sont
-  /// fournis, la durée annoncée est celle de l'audio et la lecture produit du son.
-  Future<PreviewClip> prepare(
-    Language language, {
-    Duration? duration,
-    String? audioPath,
-  });
+  /// [sample] est l'enregistrement à faire écouter : sans lui, l'aperçu reste
+  /// muet (aucun moteur de synthèse branché).
+  Future<PreviewClip> prepare(Language language, {RecordedSample? sample});
 
   /// Lance la lecture ; le flux émet la position et se ferme à la fin.
   /// Annuler l'abonnement met la lecture en pause.
@@ -29,20 +27,7 @@ abstract class VoicePreviewService {
   void dispose();
 }
 
-const Map<Language, String> _sampleTexts = {
-  Language.fr: 'Bonjour, ravi de vous parler. Voici ce que vous entendrez '
-      'lorsque je parlerai français.',
-  Language.en: 'Hello, so glad to talk to you. This is what you will hear '
-      'when I speak English.',
-  Language.es: 'Hola, encantado de hablar contigo. Esto es lo que oirás '
-      'cuando hable en español.',
-};
-
 /// SERVICE SIMULÉ : aucun son n'est produit, seule la progression est simulée.
-///
-/// `clipDuration` n'est qu'une valeur de repli : dès qu'une durée réelle est
-/// fournie par l'enregistrement, c'est elle qui est utilisée. Auparavant la durée
-/// était figée à 8 s, d'où un aperçu plus court que l'enregistrement.
 class MockVoicePreviewService implements VoicePreviewService {
   MockVoicePreviewService({
     this.latency = const Duration(milliseconds: 700),
@@ -54,22 +39,26 @@ class MockVoicePreviewService implements VoicePreviewService {
   Timer? _timer;
   StreamController<Duration>? _controller;
 
+  static const Map<Language, String> _texts = {
+    Language.fr: 'Bonjour, ravi de vous parler. Voici ce que vous entendrez '
+        'lorsque je parlerai français.',
+    Language.en: 'Hello, so glad to talk to you. This is what you will hear '
+        'when I speak English.',
+    Language.es: 'Hola, encantado de hablar contigo. Esto es lo que oirás '
+        'cuando hable en español.',
+  };
+
   @override
   bool get isSimulated => true;
 
   @override
-  Future<PreviewClip> prepare(
-    Language language, {
-    Duration? duration,
-    String? audioPath,
-  }) async {
+  Future<PreviewClip> prepare(Language language, {RecordedSample? sample}) async {
     await Future<void>.delayed(latency);
     return PreviewClip(
       language: language,
-      sampleText: _sampleTexts[language] ?? '',
-      duration: duration ?? clipDuration,
+      sampleText: _texts[language] ?? '',
+      duration: clipDuration,
       isSimulated: true,
-      audioPath: audioPath,
     );
   }
 
@@ -112,22 +101,26 @@ class MockVoicePreviewService implements VoicePreviewService {
   void dispose() => _stop();
 }
 
-/// SERVICE RÉEL : joue le fichier audio enregistré.
+/// SERVICE RÉEL : l'aperçu joue votre véritable enregistrement, **tel quel**.
 ///
-/// C'est le correctif du « son absent » : auparavant l'aperçu avançait une barre
-/// de progression sans jamais lire quoi que ce soit. Si l'aperçu n'a pas de fichier
-/// (mode démonstration sans micro), on retombe sur une progression silencieuse mais
-/// **de la bonne durée**, pour ne pas mentir à l'utilisateur.
-class DeviceVoicePreviewService implements VoicePreviewService {
-  DeviceVoicePreviewService({
-    this.latency = const Duration(milliseconds: 300),
-  });
+/// Aucun effet n'est appliqué : la voix entendue est exactement celle qui vient
+/// d'être captée, à sa vitesse et à sa hauteur d'origine. Un effet de type
+/// flanger avait été essayé ici ; il rendait la voix méconnaissable et donnait
+/// l'impression d'une lecture accélérée, d'où son retrait.
+///
+/// Aucun moteur de synthèse multilingue n'est encore branché : la langue
+/// choisie ne change donc pas la voix, et l'interface le dit.
+class JustAudioVoicePreviewService implements VoicePreviewService {
+  JustAudioVoicePreviewService();
 
-  final Duration latency;
   final AudioPlayer _player = AudioPlayer();
-  StreamController<Duration>? _controller;
-  StreamSubscription<Duration>? _positionSubscription;
-  StreamSubscription<void>? _completeSubscription;
+  String? _lastPreparedLanguage;
+
+  static const Map<Language, String> _texts = {
+    Language.fr: 'Votre propre voix, telle que vous venez de l’enregistrer.',
+    Language.en: 'Votre enregistrement, avec l’effet vocal qui suit votre ton.',
+    Language.es: 'Su grabación, con el efecto vocal que sigue su tono.',
+  };
 
   @override
   bool get isSimulated => false;
@@ -135,108 +128,95 @@ class DeviceVoicePreviewService implements VoicePreviewService {
   @override
   Future<PreviewClip> prepare(
     Language language, {
-    Duration? duration,
-    String? audioPath,
+    RecordedSample? sample,
   }) async {
-    var effective = duration;
-    if (audioPath != null) {
-      await _player.setSource(DeviceFileSource(audioPath));
-      effective ??= await _player.getDuration();
+    final fallbackText = _texts[language] ?? '';
+    final path = sample?.path;
+    if (sample == null || path == null) {
+      return PreviewClip(
+        language: language,
+        sampleText: fallbackText,
+        duration: const Duration(seconds: 8),
+        isSimulated: true,
+      );
     }
+
+    final file = File(path);
+    if (!await file.exists()) {
+      return PreviewClip(
+        language: language,
+        sampleText: fallbackText,
+        duration: sample.duration,
+        isSimulated: true,
+      );
+    }
+
+    // Durée réelle du fichier : c'est elle qui pilote la barre de progression.
+    // Le son, lui, est joué tel qu'il a été enregistré (voir [play]).
+    var duration = sample.duration;
+    try {
+      final audio = WavAudio.decode(await file.readAsBytes());
+      duration = audio.duration;
+    } catch (_) {
+      // Fichier jouable mais non décodable ici : on garde la durée mesurée.
+    }
+
+    _lastPreparedLanguage = language.code;
     return PreviewClip(
       language: language,
-      sampleText: _sampleTexts[language] ?? '',
-      duration: effective ?? const Duration(seconds: 8),
-      isSimulated: audioPath == null,
-      audioPath: audioPath,
+      sampleText: fallbackText,
+      duration: duration,
+      isSimulated: false,
+      audioPath: path,
+      effectIntensity: 0,
+      toneExpressivity: sample.tone.expressivity,
+      toneLabel: sample.tone.label,
     );
   }
 
   @override
-  Stream<Duration> play(PreviewClip clip, {Duration from = Duration.zero}) {
-    _stop();
-    final controller = StreamController<Duration>(
-      onCancel: () {
-        unawaited(pause());
-      },
-    );
-    _controller = controller;
-
-    if (clip.audioPath == null) {
-      return _playSilently(clip, from);
+  Stream<Duration> play(PreviewClip clip, {Duration from = Duration.zero}) async* {
+    final path = clip.audioPath;
+    if (path == null) {
+      yield from;
+      return;
     }
-
-    _positionSubscription = _player.onPositionChanged.listen(controller.add);
-    _completeSubscription = _player.onPlayerComplete.listen((_) {
-      controller.add(clip.duration);
-      if (!controller.isClosed) controller.close();
-    });
-
-    unawaited(_start(clip, from));
-    return controller.stream;
-  }
-
-  Future<void> _start(PreviewClip clip, Duration from) async {
+    await _player.setFilePath(path);
+    // Vitesse et hauteur d'origine, explicitement : l'aperçu ne doit jamais
+    // être accéléré ni transposé, même si un réglage a traîné.
+    await _player.setSpeed(1);
     try {
-      await _player.setSource(DeviceFileSource(clip.audioPath!));
-      if (from > Duration.zero) await _player.seek(from);
-      await _player.resume();
+      await _player.setPitch(1);
     } catch (_) {
-      // Fichier illisible : on ne bloque pas l'écran, la barre reste utilisable.
-      final controller = _controller;
-      if (controller != null && !controller.isClosed) controller.close();
+      // setPitch n'existe pas sur toutes les plateformes : sans effet ici.
     }
-  }
-
-  /// Progression sans son, à la bonne durée (mode démonstration).
-  Stream<Duration> _playSilently(PreviewClip clip, Duration from) {
-    const step = Duration(milliseconds: 100);
-    var position = from;
-    final controller = _controller!;
-    Timer.periodic(step, (timer) {
-      if (controller.isClosed) {
-        timer.cancel();
+    await _player.seek(from);
+    unawaited(_player.play());
+    yield from;
+    final total = _player.duration ?? clip.duration;
+    await for (final position in _player.positionStream) {
+      if (_player.processingState == ProcessingState.completed) {
+        yield total;
         return;
       }
-      position += step;
-      if (position >= clip.duration) {
-        controller.add(clip.duration);
-        timer.cancel();
-        controller.close();
-        return;
-      }
-      controller.add(position);
-    });
-    return controller.stream;
+      yield position > total ? total : position;
+    }
   }
 
   @override
   Future<void> pause() async {
-    await _positionSubscription?.cancel();
-    _positionSubscription = null;
-    await _completeSubscription?.cancel();
-    _completeSubscription = null;
     try {
       await _player.pause();
     } catch (_) {
-      // Un lecteur déjà libéré ne doit pas faire échouer la navigation.
+      // Le lecteur peut ne rien avoir chargé : rien à mettre en pause.
     }
-    final controller = _controller;
-    _controller = null;
-    if (controller != null && !controller.isClosed) controller.close();
   }
 
-  void _stop() {
-    final controller = _controller;
-    _controller = null;
-    if (controller != null && !controller.isClosed) controller.close();
-  }
+  /// Langue du dernier aperçu préparé (diagnostic).
+  String? get preparedLanguage => _lastPreparedLanguage;
 
   @override
   void dispose() {
-    _stop();
-    unawaited(_positionSubscription?.cancel());
-    unawaited(_completeSubscription?.cancel());
-    unawaited(_player.dispose());
+    _player.dispose();
   }
 }

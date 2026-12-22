@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -56,15 +55,51 @@ class RecordingStep extends ConsumerWidget {
           const SizedBox(height: AlloSpace.xl),
           Consumer(
             builder: (context, ref, _) {
-              // Le guide suit le temps **parlé**, pas l'horloge : quand
-              // l'utilisateur s'arrête, le surlignage s'arrête aussi.
-              final spoken =
-                  ref.watch(onboardingProvider.select((s) => s.spokenElapsed));
+              // Le texte avance avec la voix, pas avec l'horloge : on passe le
+              // temps de parole réellement détecté par le micro.
+              final voiced = ref
+                  .watch(onboardingProvider.select((s) => s.voicedElapsed));
               return ReadingGuide(
                 lines: DemoData.readingScript,
-                elapsed: spoken,
+                elapsed: voiced,
                 active: phase == RecordingPhase.recording ||
                     phase == RecordingPhase.paused,
+              );
+            },
+          ),
+          Consumer(
+            builder: (context, ref, _) {
+              if (phase != RecordingPhase.recording &&
+                  phase != RecordingPhase.paused) {
+                return const SizedBox.shrink();
+              }
+              final speaking = ref
+                  .watch(onboardingProvider.select((s) => s.voiceActive));
+              return Padding(
+                padding: const EdgeInsets.only(top: AlloSpace.sm),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: speaking ? AlloColors.amber : AlloColors.mist,
+                      ),
+                    ),
+                    const SizedBox(width: AlloSpace.sm),
+                    Flexible(
+                      child: Text(
+                        speaking
+                            ? 'Votre voix fait avancer le texte'
+                            : 'Texte en attente de votre voix',
+                        style: AlloText.caption.copyWith(
+                          color: speaking ? AlloColors.amber : AlloColors.mist,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               );
             },
           ),
@@ -125,33 +160,18 @@ class _TimerPanel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final elapsed = ref.watch(onboardingProvider.select((s) => s.elapsed));
+    final voiced = ref.watch(onboardingProvider.select((s) => s.voicedElapsed));
     final phase = ref.watch(onboardingProvider.select((s) => s.phase));
     final policy = ref.watch(recordingPolicyProvider);
     final progress =
-        (elapsed.inMilliseconds / policy.target.inMilliseconds).clamp(0.0, 1.0);
-    final remaining = policy.minimum.inSeconds - elapsed.inSeconds;
+        (voiced.inMilliseconds / policy.target.inMilliseconds).clamp(0.0, 1.0);
+    final remaining = policy.minimum.inSeconds - voiced.inSeconds;
     final recordingNow =
         phase == RecordingPhase.recording || phase == RecordingPhase.paused;
-    final micLevel = ref.watch(onboardingProvider.select((s) => s.micLevel));
-    final isSpeaking = ref.watch(onboardingProvider.select((s) => s.isSpeaking));
-    final spoken = ref.watch(onboardingProvider.select((s) => s.spokenElapsed));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Diagnostic de mise au point : n'apparaît qu'en compilation debug.
-        // Il dit le niveau micro réel et le temps effectivement parlé, seules
-        // données qui permettent de régler la détection sur un appareil donné.
-        if (kDebugMode && recordingNow)
-          Padding(
-            padding: const EdgeInsets.only(bottom: AlloSpace.xs),
-            child: Text(
-              'mic ${micLevel.toStringAsFixed(2)} · '
-              '${isSpeaking ? "parle" : "silence"} · '
-              'parlé ${spoken.inMilliseconds ~/ 1000}s',
-              style: AlloText.caption.copyWith(color: AlloColors.mist),
-            ),
-          ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -189,13 +209,13 @@ class _TimerPanel extends ConsumerWidget {
         const SizedBox(height: AlloSpace.md),
         ThreadProgress(
           value: phase == RecordingPhase.processing ? null : progress,
-          semanticLabel: 'Progression de l’enregistrement',
+          semanticLabel: 'Progression de la lecture à voix haute',
         ),
         if (recordingNow && remaining > 0)
           Padding(
             padding: const EdgeInsets.only(top: AlloSpace.sm),
             child: Text(
-              'Encore $remaining s pour une empreinte fiable',
+              'Encore $remaining s de voix pour une empreinte fiable',
               style: AlloText.caption.copyWith(color: AlloColors.mist),
             ),
           ),

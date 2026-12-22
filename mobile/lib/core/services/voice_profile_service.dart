@@ -1,5 +1,12 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
+
 import 'package:allo/core/models/voice_models.dart';
 import 'package:allo/core/services/audio_service.dart';
+import 'package:allo/core/services/voice_analysis.dart';
 import 'package:allo/core/utils/elapsed_clock.dart';
 
 /// Gestion du profil vocal de l'utilisateur : enregistrer sa propre voix,
@@ -34,6 +41,12 @@ abstract class VoiceProfileService {
     RecordedSample sample, {
     required bool consentGranted,
   });
+
+  /// Ton mesuré pendant le dernier enregistrement.
+  VoiceTone get tone;
+
+  /// Fichier temporaire du dernier échantillon (null si aucun).
+  String? get samplePath;
 
   Future<VoiceProfileStatus> fetchStatus();
 
@@ -70,6 +83,12 @@ class MockVoiceProfileService implements VoiceProfileService {
 
   @override
   Duration get elapsed => _clock.elapsed;
+
+  @override
+  VoiceTone get tone => const VoiceTone.unknown();
+
+  @override
+  String? get samplePath => null;
 
   @override
   Future<MicPermission> requestMicrophone() async => _permission;
@@ -137,4 +156,212 @@ class MockVoiceProfileService implements VoiceProfileService {
 
   @override
   void dispose() => _levels.dispose();
+}
+
+/// SERVICE RÉEL : micro du téléphone, fichier WAV mono, niveaux et ton réels.
+///
+/// Le fichier reste dans le dossier temporaire de l'application, n'est jamais
+/// écrit ailleurs, et repart avec l'aperçu. Autant de garanties que le service
+/// simulé, avec de vrais octets.
+class MicrophoneVoiceProfileService implements VoiceProfileService {
+  MicrophoneVoiceProfileService({
+    this.sampleRate = 16000,
+    this.latency = const Duration(milliseconds: 300),
+  });
+
+  final int sampleRate;
+
+  /// Petite attente qui laisse la préparation du profil crédible et testable.
+  final Duration latency;
+
+  final AudioRecorder _recorder = AudioRecorder();
+  final MicrophoneLevelSource _levels = MicrophoneLevelSource();
+  final ToneAnalyzer _analyzer = ToneAnalyzer();
+  final StopwatchClock _clock = StopwatchClock();
+
+  StreamSubscription<Amplitude>? _amplitudes;
+  String? _path;
+  RecordedSample? _last;
+  VoiceProfileStatus _status = VoiceProfileStatus.none;
+
+  @override
+  bool get isSimulated => false;
+
+  @override
+  AudioLevelSource get levels => _levels;
+
+  @override
+  Duration get elapsed => _clock.elapsed;
+
+  @override
+  VoiceTone get tone => _analyzer.build();
+
+  @override
+  String? get samplePath => _last?.path;
+
+  @override
+  Future<MicPermission> requestMicrophone() async {
+    try {
+      if (await _recorder.hasPermission()) return MicPermission.granted;
+      return MicPermission.denied;
+    } catch (_) {
+      return MicPermission.denied;
+    }
+  }
+
+  @override
+  Future<void> startRecording() async {
+    if (!await _recorder.hasPermission()) {
+      throw StateError('Accès au micro refusé.');
+    }
+    _analyzer.reset();
+    _levels.pushLevel(0);
+    final dir = await getTemporaryDirectory();
+    final path =
+        '${dir.path}/allo_sample_${DateTime.now().millisecondsSinceEpoch}.wav';
+    await _recorder.start(
+      RecordConfig(
+        encoder: AudioEncoder.wav,
+        sampleRate: sampleRate,
+        numChannels: 1,
+      ),
+      path: path,
+    );
+    _path = path;
+    _clock
+      ..reset()
+      ..start();
+    await _amplitudes?.cancel();
+    _amplitudes = _recorder
+        .onAmplitudeChanged(const Duration(milliseconds: 80))
+        .listen((amplitude) {
+      _levels.pushDbfs(amplitude.current);
+      _analyzer.add(_levels.level);
+    });
+  }
+
+  @override
+  Future<void> pauseRecording() async {
+    _clock.stop();
+    _levels.pushLevel(0);
+    try {
+      await _recorder.pause();
+    } catch (_) {
+      // Rien à faire : la pause est déjà l'état voulu côté interface.
+    }
+  }
+
+  @override
+  Future<void> resumeRecording() async {
+    _clock.start();
+    try {
+      await _recorder.resume();
+    } catch (_) {
+      // Le micro peut avoir été libéré : la capture reprendra au prochain essai.
+    }
+  }
+
+  @override
+  Future<RecordedSample> stopRecording() async {
+    _clock.stop();
+    await _amplitudes?.cancel();
+    _amplitudes = null;
+    String? path;
+    try {
+      path = await _recorder.stop() ?? _path;
+    } catch (_) {
+      path = _path;
+    }
+    _levels.pushLevel(0);
+
+    var duration = _clock.elapsed;
+    if (path != null) {
+      try {
+        final file = File(path);
+        if (await file.exists()) {
+          var audio = WavAudio.decode(await file.readAsBytes());
+          // Certains appareils écrivent un faux taux d'échantillonnage : la
+          // relecture serait alors accélérée et plus aiguë. On aligne l'entête
+          // sur la durée réellement enregistrée avant de garder l'échantillon.
+          final repaired = repairDeclaredRate(audio, _clock.elapsed);
+          if (!identical(repaired, audio)) {
+            await file.writeAsBytes(repaired.encode(), flush: true);
+            audio = repaired;
+          }
+          duration = audio.duration;
+        }
+      } catch (_) {
+        // La durée de l'horloge sert de repli.
+      }
+    }
+    final sample = RecordedSample(
+      duration: duration,
+      isSimulated: false,
+      path: path,
+      tone: _analyzer.build(),
+    );
+    _last = sample;
+    return sample;
+  }
+
+  @override
+  Future<void> discardRecording() async {
+    _clock
+      ..stop()
+      ..reset();
+    await _amplitudes?.cancel();
+    _amplitudes = null;
+    try {
+      if (await _recorder.isRecording()) await _recorder.cancel();
+    } catch (_) {
+      // Ignoré : on efface quand même le fichier.
+    }
+    _levels.pushLevel(0);
+    final path = _path;
+    _path = null;
+    _last = null;
+    if (path != null) {
+      try {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        // Un fichier temporaire restant sera purgé par le système.
+      }
+    }
+  }
+
+  @override
+  Future<void> submitSample(
+    RecordedSample sample, {
+    required bool consentGranted,
+  }) async {
+    if (!consentGranted) {
+      throw StateError('Le consentement vocal explicite est requis.');
+    }
+    _status = VoiceProfileStatus.processing;
+    await Future<void>.delayed(latency);
+    _status = VoiceProfileStatus.ready;
+  }
+
+  @override
+  Future<VoiceProfileStatus> fetchStatus() async => _status;
+
+  @override
+  Future<DeletionReceipt> deleteProfile() async {
+    await discardRecording();
+    _status = VoiceProfileStatus.none;
+    return const DeletionReceipt(
+      serverConfirmed: false,
+      message: 'Votre enregistrement local a été effacé. Aucun profil vocal '
+          'n’a encore été envoyé à un serveur : la suppression distante sera '
+          'demandée dès que le service de clonage sera branché.',
+    );
+  }
+
+  @override
+  void dispose() {
+    _amplitudes?.cancel();
+    _recorder.dispose();
+    _levels.dispose();
+  }
 }

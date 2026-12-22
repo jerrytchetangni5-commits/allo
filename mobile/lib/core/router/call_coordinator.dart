@@ -9,6 +9,7 @@ import 'package:allo/core/providers.dart';
 import 'package:allo/core/router/app_router.dart';
 import 'package:allo/core/services/call_service.dart';
 import 'package:allo/core/services/notification_service.dart';
+import 'package:allo/core/services/ringtone_service.dart';
 
 /// Relie les notifications, le service d'appel et la navigation :
 /// notification → appel entrant → écran d'appel → retour à l'accueil.
@@ -18,11 +19,13 @@ class CallCoordinator {
     required this.router,
     required this.calls,
     required this.notifications,
+    required this.ringtone,
   });
 
   final GoRouter router;
   final CallService calls;
   final NotificationService notifications;
+  final RingtonePlayer ringtone;
 
   final List<StreamSubscription<Object?>> _subscriptions = [];
   CallPhase _lastPhase = CallPhase.idle;
@@ -45,6 +48,14 @@ class CallCoordinator {
   }
 
   void _onSnapshot(CallSnapshot snapshot) {
+    // La sonnerie suit la phase, pas la navigation : elle démarre dès qu'un
+    // appel entrant arrive et s'arrête dès qu'on répond, refuse ou raccroche.
+    if (snapshot.phase == CallPhase.ringing) {
+      unawaited(ringtone.start());
+    } else {
+      unawaited(ringtone.stop());
+    }
+
     final previous = _lastPhase;
     _lastPhase = snapshot.phase;
     if (snapshot.phase == previous) return;
@@ -75,6 +86,7 @@ final callCoordinatorProvider = Provider<CallCoordinator>((ref) {
     router: ref.read(routerProvider),
     calls: ref.read(callServiceProvider),
     notifications: ref.read(notificationServiceProvider),
+    ringtone: ref.read(ringtoneProvider),
   )..start();
   ref.onDispose(coordinator.dispose);
   return coordinator;

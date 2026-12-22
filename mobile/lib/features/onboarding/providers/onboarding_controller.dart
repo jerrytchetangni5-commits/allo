@@ -6,6 +6,7 @@ import 'package:allo/core/config/allo_config.dart';
 import 'package:allo/core/models/language.dart';
 import 'package:allo/core/models/voice_models.dart';
 import 'package:allo/core/providers.dart';
+import 'package:allo/core/services/voice_analysis.dart';
 import 'package:allo/core/services/voice_preview_service.dart';
 import 'package:allo/core/services/voice_profile_service.dart';
 import 'package:allo/data/demo/demo_data.dart';
@@ -13,7 +14,7 @@ import 'package:allo/features/onboarding/models/onboarding_models.dart';
 
 final recordingPolicyProvider = Provider<RecordingPolicy>((ref) {
   return RecordingPolicy(
-    minimum: const Duration(seconds: AlloConfig.minRecordingSeconds),
+    minimum: Duration(seconds: AlloConfig.minRecordingSeconds),
     target: DemoData.readingDuration,
   );
 });
@@ -31,36 +32,13 @@ class OnboardingController extends Notifier<OnboardingState> {
 
   Timer? _poll;
   StreamSubscription<Duration>? _playback;
+  StreamSubscription<double>? _levels;
+  final VoiceGate _gate = VoiceGate();
+  final Stopwatch _gateWatch = Stopwatch();
+  Duration _lastGateTick = Duration.zero;
+  RecordedSample? _sample;
   bool _alive = true;
   bool _recordingActive = false;
-
-  /// Dernier niveau micro connu (0-1), pour ne compter que le temps parle.
-  StreamSubscription<double>? _levelsSub;
-  double _lastLevel = 0;
-  Duration _spoken = Duration.zero;
-
-  /// Détection de parole par plancher de bruit.
-  ///
-  /// Historique du défaut : un seuil absolu échouait (le bruit ambiant d'un
-  /// téléphone dépasse largement −50 dBFS), et une détection « relative au
-  /// min/max » échouait aussi (il y a toujours une petite fluctuation dans le
-  /// bruit, donc le texte avançait même en silence).
-  ///
-  /// Méthode retenue, celle d'un détecteur vocal simple :
-  ///  1. on garde 3 s de mesures et on prend le **10ᵉ centile** = plancher de bruit ;
-  ///  2. parler = dépasser ce plancher de **8 dB** (0.2 en unité normalisée) ;
-  ///  3. revenir au silence en dessous de **4 dB** au-dessus du plancher ;
-  ///  4. il faut **2 mesures consécutives** pour basculer : un claquement isolé
-  ///     ne déclenche rien.
-  static const int _fenetreNiveaux = 60; // 60 × 50 ms = 3 s
-  static const int _rangPlancher = 6; // 10ᵉ centile de la fenêtre
-  static const double _sautParole = 0.20; // +8 dB au-dessus du plancher
-  static const double _sautSilence = 0.10; // +4 dB
-  static const int _mesuresPourBasculer = 2;
-  final List<double> _niveaux = <double>[];
-  bool _parle = false;
-  int _hautDepuis = 0;
-  int _basDepuis = 0;
 
   RecordingPolicy get _policy => ref.read(recordingPolicyProvider);
 
@@ -69,12 +47,11 @@ class OnboardingController extends Notifier<OnboardingState> {
     // Les services sont résolus ici, jamais pendant la destruction.
     _voice = ref.read(voiceProfileServiceProvider);
     _preview = ref.read(voicePreviewServiceProvider);
-    _levelsSub = _voice.levels.levels.listen((niveau) => _lastLevel = niveau);
     ref.onDispose(() {
       _alive = false;
       _poll?.cancel();
       _playback?.cancel();
-      _levelsSub?.cancel();
+      _levels?.cancel();
       if (_recordingActive) unawaited(_voice.discardRecording());
       unawaited(_preview.pause());
     });
@@ -124,6 +101,7 @@ class OnboardingController extends Notifier<OnboardingState> {
         await _voice.resumeRecording();
         if (!_alive) return;
         _startPolling();
+        _listenLevels();
         state = state.copyWith(phase: RecordingPhase.recording);
       case RecordingPhase.ready:
       case RecordingPhase.error:
@@ -150,17 +128,14 @@ class OnboardingController extends Notifier<OnboardingState> {
         }
         if (!_alive) return;
         _recordingActive = true;
+        _gate.reset();
         _startPolling();
-        _spoken = Duration.zero;
-        _lastLevel = 0;
-        _parle = false;
-        _niveaux.clear();
-        _hautDepuis = 0;
-        _basDepuis = 0;
+        _listenLevels();
         state = state.copyWith(
           phase: RecordingPhase.recording,
           elapsed: Duration.zero,
-          spokenElapsed: Duration.zero,
+          voicedElapsed: Duration.zero,
+          voiceActive: false,
           clearFault: true,
         );
     }
@@ -169,11 +144,14 @@ class OnboardingController extends Notifier<OnboardingState> {
   Future<void> pause() async {
     if (state.phase != RecordingPhase.recording) return;
     _stopPolling();
+    _stopLevels();
     await _voice.pauseRecording();
     if (!_alive) return;
     state = state.copyWith(
       phase: RecordingPhase.paused,
       elapsed: _voice.elapsed,
+      voicedElapsed: _gate.voiced,
+      voiceActive: false,
     );
   }
 
@@ -189,15 +167,17 @@ class OnboardingController extends Notifier<OnboardingState> {
       elapsed: _voice.elapsed,
     );
     final consent = state.consent;
+    _stopLevels();
     try {
       final sample = await _voice.stopRecording();
+      _sample = sample;
       _recordingActive = false;
       await _voice.submitSample(sample, consentGranted: consent);
       if (!_alive) return;
       state = state.copyWith(
         phase: RecordingPhase.validated,
-        recordedDuration: sample.duration,
-        recordedPath: sample.filePath,
+        voicedElapsed: _gate.voiced,
+        voiceActive: false,
       );
     } catch (_) {
       _recordingActive = false;
@@ -212,17 +192,17 @@ class OnboardingController extends Notifier<OnboardingState> {
   /// Efface l'enregistrement en cours et revient à l'état « prêt ».
   Future<void> restart() async {
     _stopPolling();
+    _stopLevels();
     await _voice.discardRecording();
     _recordingActive = false;
+    _sample = null;
+    _gate.reset();
     if (!_alive) return;
-    _spoken = Duration.zero;
-    _parle = false;
-    _hautDepuis = 0;
-    _basDepuis = 0;
     state = state.copyWith(
       phase: RecordingPhase.ready,
       elapsed: Duration.zero,
-      spokenElapsed: Duration.zero,
+      voicedElapsed: Duration.zero,
+      voiceActive: false,
       clearFault: true,
     );
   }
@@ -243,6 +223,9 @@ class OnboardingController extends Notifier<OnboardingState> {
 
   Future<void> _abortRecording() async {
     _stopPolling();
+    _stopLevels();
+    _gate.reset();
+    _sample = null;
     if (_recordingActive) {
       await _voice.discardRecording();
       _recordingActive = false;
@@ -251,6 +234,8 @@ class OnboardingController extends Notifier<OnboardingState> {
     state = state.copyWith(
       phase: RecordingPhase.ready,
       elapsed: Duration.zero,
+      voicedElapsed: Duration.zero,
+      voiceActive: false,
       clearFault: true,
     );
   }
@@ -259,39 +244,10 @@ class OnboardingController extends Notifier<OnboardingState> {
     _poll?.cancel();
     _poll = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!_alive) return;
-      final elapsed = _voice.elapsed;
-      // Le guide de lecture suit la voix : on n'avance que si l'utilisateur parle.
-      _niveaux.add(_lastLevel);
-      if (_niveaux.length > _fenetreNiveaux) _niveaux.removeAt(0);
-
-      final tries = List<double>.from(_niveaux)..sort();
-      final plancher = tries[tries.length <= _rangPlancher ? 0 : _rangPlancher];
-
-      final auDessus = _lastLevel - plancher;
-      if (auDessus >= _sautParole) {
-        _hautDepuis++;
-        _basDepuis = 0;
-      } else if (auDessus <= _sautSilence) {
-        _basDepuis++;
-        _hautDepuis = 0;
-      }
-
-      if (!_parle && _hautDepuis >= _mesuresPourBasculer) {
-        _parle = true;
-      } else if (_parle && _basDepuis >= _mesuresPourBasculer) {
-        _parle = false;
-      }
-
-      if (_parle) {
-        _spoken += const Duration(milliseconds: 50);
-      }
-      state = state.copyWith(
-        elapsed: elapsed,
-        spokenElapsed: _spoken,
-        micLevel: _lastLevel,
-        isSpeaking: _parle,
-      );
-      if (elapsed >= _policy.target &&
+      state = state.copyWith(elapsed: _voice.elapsed);
+      // Le texte fait foi : on termine quand il a été lu jusqu'au bout, pas
+      // au bout d'un chronomètre.
+      if (_gate.voiced >= _policy.target &&
           state.phase == RecordingPhase.recording) {
         unawaited(finish());
       }
@@ -301,6 +257,33 @@ class OnboardingController extends Notifier<OnboardingState> {
   void _stopPolling() {
     _poll?.cancel();
     _poll = null;
+  }
+
+  /// Suit les niveaux du micro : le texte n'avance que quand la voix est là.
+  void _listenLevels() {
+    _levels?.cancel();
+    _gateWatch
+      ..reset()
+      ..start();
+    _lastGateTick = Duration.zero;
+    _levels = _voice.levels.levels.listen((level) {
+      if (!_alive) return;
+      final now = _gateWatch.elapsed;
+      final dt = now - _lastGateTick;
+      _lastGateTick = now;
+      if (dt <= Duration.zero || dt > const Duration(milliseconds: 400)) return;
+      _gate.feed(level, dt);
+      state = state.copyWith(
+        voicedElapsed: _gate.voiced,
+        voiceActive: _gate.speaking,
+      );
+    });
+  }
+
+  void _stopLevels() {
+    _levels?.cancel();
+    _levels = null;
+    _gateWatch.stop();
   }
 
   // --- Aperçu vocal ---------------------------------------------------------
@@ -323,11 +306,7 @@ class OnboardingController extends Notifier<OnboardingState> {
       clearClip: true,
     );
     try {
-      final clip = await _preview.prepare(
-        language,
-        duration: state.recordedDuration,
-        audioPath: state.recordedPath,
-      );
+      final clip = await _preview.prepare(language, sample: _sample);
       if (!_alive || state.previewLanguage != language) return;
       state = state.copyWith(
         previewClip: clip,

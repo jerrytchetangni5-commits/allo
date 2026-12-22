@@ -15,9 +15,11 @@ class VoiceStudioClient:
         self._base_url = settings.voicestudio_base_url.rstrip("/")
 
     def _headers(self) -> Mapping[str, str]:
-        if not settings.omnivoice_api_key:
+        # Alias de variables : accepte VOICESTUDIO_API_KEY, OMNIVOICE_API_KEY
+        key = settings.omnivoice_api_key or settings._alias_voicestudio_api_key or settings._alias_omnivoice_api_key
+        if not key:
             return {}
-        return {"Authorization": f"Bearer {settings.omnivoice_api_key}"}
+        return {"Authorization": f"Bearer {key}"}
 
     async def health(self) -> dict[str, Any]:
         try:

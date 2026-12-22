@@ -29,6 +29,13 @@ abstract class CallService {
 
   Future<void> acceptCall(IncomingCall call, {required bool withTranslation});
   Future<void> declineCall(IncomingCall call);
+
+  /// Appel sortant vers un correspondant (necessite un service d'appel).
+  Future<void> startCall(
+    CallParty peer, {
+    required bool withTranslation,
+    Language? target,
+  });
   Future<void> setMicrophoneMuted(bool muted);
   Future<void> setTranslationEnabled(bool enabled);
   Future<void> setSpeakerEnabled(bool enabled);
@@ -226,6 +233,25 @@ class MockCallService implements CallService {
       _runStep(0);
       _scheduleDrop();
     });
+  }
+
+  @override
+  /// Appel sortant simule : on fabrique l'appel entrant puis on le deroule,
+  /// pour que l'interface suive exactement le meme chemin.
+  @override
+  Future<void> startCall(
+    CallParty peer, {
+    required bool withTranslation,
+    Language? target,
+  }) async {
+    final appel = IncomingCall(
+      id: 'mock-out-${DateTime.now().millisecondsSinceEpoch}',
+      caller: peer,
+      targetLanguage: target ?? Language.fr,
+      translationReady: withTranslation,
+    );
+    await handleIncomingEvent(appel);
+    await acceptCall(appel, withTranslation: withTranslation);
   }
 
   @override

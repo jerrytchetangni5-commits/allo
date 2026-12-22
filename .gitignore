@@ -47,3 +47,6 @@ bench/vendor/
 /api/bootstrap/cache/
 /api/storage/framework/
 /api/storage/logs/
+
+# artefacts locaux de l'assistant
+.freepi/

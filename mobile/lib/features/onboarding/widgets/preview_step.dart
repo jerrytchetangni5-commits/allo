@@ -53,10 +53,23 @@ class PreviewStep extends ConsumerWidget {
           const SizedBox(height: AlloSpace.xl),
           const _PlayerBar(),
           const SizedBox(height: AlloSpace.md),
-          if (clip?.isSimulated ?? true)
+          if (clip != null && !clip.hasSound)
             Text(
-              'Aperçu simulé : aucun son n’est produit en mode démonstration.',
+              'Aperçu muet : aucun échantillon audio n’est disponible. '
+                  'Réenregistrez pour entendre votre voix.',
               style: AlloText.caption.copyWith(color: AlloColors.mist),
+            )
+          else if (clip != null)
+            _EffectNote(clip: clip),
+          if (clip != null && clip.hasSound)
+            Padding(
+              padding: const EdgeInsets.only(top: AlloSpace.sm),
+              child: Text(
+                'Vous entendez votre enregistrement, à sa vitesse et à sa '
+                'hauteur d’origine. La synthèse multilingue n’est pas encore '
+                'branchée : la langue change le texte, pas la voix.',
+                style: AlloText.caption.copyWith(color: AlloColors.mist),
+              ),
             ),
           if (notice != null) ...[
             const SizedBox(height: AlloSpace.lg),
@@ -111,6 +124,62 @@ class PreviewStep extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Dit ce que le ton de la voix a donné, sans laisser croire que l'aperçu est
+/// déformé : il ne l'est plus.
+class _EffectNote extends StatelessWidget {
+  const _EffectNote({required this.clip});
+
+  final PreviewClip clip;
+
+  @override
+  Widget build(BuildContext context) {
+    final intensity = clip.toneExpressivity.clamp(0.0, 1.0);
+    final constant = intensity < 0.2;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            AlloIcon(
+              constant ? AlloGlyph.lines : AlloGlyph.voice,
+              size: 16,
+              color: constant ? AlloColors.mist : AlloColors.amber,
+            ),
+            const SizedBox(width: AlloSpace.sm),
+            Expanded(
+              child: Text(
+                constant
+                    ? 'Ton constant mesuré : rien n’est ajouté à votre voix.'
+                    : 'Ton ${clip.toneLabel} mesuré : votre voix est restituée '
+                        'telle quelle.',
+                style: AlloText.caption.copyWith(
+                  color: constant ? AlloColors.mist : AlloColors.amber,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AlloSpace.xs),
+        Row(
+          children: [
+            Expanded(
+              child: ThreadProgress(
+                value: intensity,
+                semanticLabel: 'Expressivité mesurée de la voix',
+              ),
+            ),
+            const SizedBox(width: AlloSpace.sm),
+            Text(
+              '${(intensity * 100).round()} %',
+              style: AlloText.caption.copyWith(color: AlloColors.stone),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

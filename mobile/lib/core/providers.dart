@@ -4,59 +4,72 @@ import 'package:allo/core/config/allo_config.dart';
 import 'package:allo/core/models/voice_models.dart';
 import 'package:allo/core/services/call_service.dart';
 import 'package:allo/core/services/livekit_call_service.dart';
-import 'package:allo/core/services/device_voice_profile_service.dart';
 import 'package:allo/core/services/notification_service.dart';
+import 'package:allo/core/services/ringtone_service.dart';
+import 'package:allo/core/services/signaling_client.dart';
 import 'package:allo/core/services/voice_preview_service.dart';
 import 'package:allo/core/services/voice_profile_service.dart';
 
 /// Les trois implémentations simulées se remplacent ici (et seulement ici)
 /// par les vraies, une à une. Les tests les remplacent par `overrideWithValue`.
 
-/// Enregistrement réel du micro.
-///
-/// On enregistre pour de vrai afin que l'aperçu puisse être écouté : auparavant
-/// l'échantillon était fictif et l'aperçu se jouait sans aucun son.
-/// Le micro peut être simulé en démo avec `--dart-define=ALLO_MIC=denied`.
+/// Service d'appel du reseau (signalisation + acces LiveKit), actif des que
+/// `ALLO_API_URL` est fourni a la compilation.
+final signalingProvider = Provider<SignalingClient?>((ref) {
+  if (AlloConfig.apiUrl.trim().isEmpty) return null;
+  final client = SignalingClient(baseUrl: AlloConfig.apiUrl);
+  ref.onDispose(client.dispose);
+  return client;
+});
+
 final voiceProfileServiceProvider = Provider<VoiceProfileService>((ref) {
-  final simule = AlloConfig.demoMicPermission == 'denied';
-  final VoiceProfileService service = simule
+  final VoiceProfileService service = AlloConfig.mockAudio
       ? MockVoiceProfileService(
-          permission: MicPermission.denied,
+          permission: AlloConfig.demoMicPermission == 'denied'
+              ? MicPermission.denied
+              : MicPermission.granted,
           initialStatus: AlloConfig.skipOnboarding
               ? VoiceProfileStatus.ready
               : VoiceProfileStatus.none,
         )
-      : DeviceVoiceProfileService(
-          initialStatus: AlloConfig.skipOnboarding
-              ? VoiceProfileStatus.ready
-              : VoiceProfileStatus.none,
-        );
+      : MicrophoneVoiceProfileService();
   ref.onDispose(service.dispose);
   return service;
 });
 
-/// Aperçu : joue le fichier réellement enregistré, avec son et à sa vraie durée.
 final voicePreviewServiceProvider = Provider<VoicePreviewService>((ref) {
-  final service = DeviceVoicePreviewService();
+  final VoicePreviewService service = AlloConfig.mockAudio
+      ? MockVoicePreviewService()
+      : JustAudioVoicePreviewService();
   ref.onDispose(service.dispose);
   return service;
 });
 
 final callServiceProvider = Provider<CallService>((ref) {
-  // Appel réel seulement si le relais et un jeton sont fournis à la compilation.
-  final CallService service;
-  if (AlloConfig.canMakeRealCalls) {
-    service = LiveKitCallService(
-      tokenProvider: BackendCallTokenProvider(
-        baseUrl: AlloConfig.apiBaseUrl,
-        authToken: () async => AlloConfig.debugAuthToken,
-      ).call,
-    );
-  } else {
-    service = MockCallService();
-  }
+  // Appel réel dès qu'un jeton LiveKit est fourni à la compilation ; sinon
+  // l'application reste en démonstration (aucun réseau, aucun compte).
+  final signaling = ref.watch(signalingProvider);
+  final CallService service = (signaling != null || AlloConfig.realCalls)
+      ? LiveKitCallService(
+          signaling: signaling,
+          credentials: AlloConfig.realCalls
+              ? CallCredentials(
+                  url: AlloConfig.livekitUrl,
+                  token: AlloConfig.livekitToken,
+                  roomName: AlloConfig.livekitRoom,
+                )
+              : null,
+        )
+      : MockCallService();
   ref.onDispose(service.dispose);
   return service;
+});
+
+/// Sonnerie d'appel entrant, jouée par le coordinateur d'appels.
+final ringtoneProvider = Provider<RingtonePlayer>((ref) {
+  final player = RingtonePlayer();
+  ref.onDispose(player.dispose);
+  return player;
 });
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {

@@ -1,9 +1,6 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'package:allo/core/services/ringtone_service.dart';
 import 'package:allo/core/theme/app_theme.dart';
 import 'package:allo/core/utils/haptics.dart';
 import 'package:allo/features/active_call/providers/active_call_controller.dart';
@@ -28,14 +25,10 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen>
   late final AnimationController _entrance =
       AnimationController(vsync: this, duration: AlloMotion.entrance);
 
-  final RingtonePlayer _ringtone = RingtonePlayer();
-
   @override
   void initState() {
     super.initState();
     AlloHaptics.play(HapticKind.medium);
-    // Sans cela, l'écran ne produisait qu'une vibration : aucune sonnerie.
-    unawaited(_ringtone.start());
   }
 
   @override
@@ -50,7 +43,6 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen>
 
   @override
   void dispose() {
-    unawaited(_ringtone.dispose());
     _entrance.dispose();
     super.dispose();
   }

@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     # Durée de validité des URL signées (secondes).
     signed_url_ttl_seconds: int = 300
 
+    # Agent de traduction lance automatiquement a chaque appel accepte.
+    # Vide = valeur deduite du depot (agent/.venv). Mettre AGENT_AUTOSTART=false
+    # pour le lancer a la main (`python -m allo_agent dev ...`).
+    agent_dir: str = ""
+    agent_python: str = ""
+    agent_voice: str = "cosette"
+    agent_autostart: bool = True
+
     # Durée de validité d'un jeton LiveKit participant (secondes).
     livekit_token_ttl_seconds: int = 3600
 

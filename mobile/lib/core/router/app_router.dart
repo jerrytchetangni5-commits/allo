@@ -2,12 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import 'package:allo/config/app_config.dart';
 import 'package:allo/core/config/allo_config.dart';
-import 'package:allo/features/auth/auth_gate.dart';
 import 'package:allo/core/theme/app_theme.dart';
 import 'package:allo/features/active_call/screens/active_call_screen.dart';
-import 'package:allo/features/home/home_screen.dart';
+import 'package:allo/features/home/screens/home_screen.dart';
 import 'package:allo/features/incoming_call/screens/incoming_call_screen.dart';
 import 'package:allo/features/onboarding/screens/onboarding_screen.dart';
 
@@ -16,7 +14,6 @@ abstract final class AlloRoutes {
   static const String onboarding = '/onboarding';
   static const String incoming = '/incoming';
   static const String call = '/call';
-  static const String auth = '/auth';
 }
 
 /// Page à fondu léger ; instantanée si la réduction des animations est active.
@@ -45,16 +42,9 @@ Page<void> _page(BuildContext context, GoRouterState state, Widget child) {
 
 final routerProvider = Provider<GoRouter>((ref) {
   final router = GoRouter(
-    // Si Supabase est configuré, on passe d'abord par l'authentification ;
-    // sinon l'application démarre directement sur l'accueil de démonstration.
-    initialLocation: AppConfig.hasSupabaseConfig
-        ? AlloRoutes.auth
-        : (AlloConfig.skipOnboarding ? AlloRoutes.home : AlloRoutes.onboarding),
+    initialLocation:
+        AlloConfig.skipOnboarding ? AlloRoutes.home : AlloRoutes.onboarding,
     routes: [
-      GoRoute(
-        path: AlloRoutes.auth,
-        pageBuilder: (context, state) => _page(context, state, const AuthGate()),
-      ),
       GoRoute(
         path: AlloRoutes.home,
         pageBuilder: (context, state) =>

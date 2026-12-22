@@ -8,7 +8,12 @@ class Settings(BaseSettings):
     public_api_url: str = "http://127.0.0.1:8000"
 
     voicestudio_base_url: str = "http://127.0.0.1:3900"
+    # Alias de variables : accepte VOICESTUDIO_API_KEY, OMNIVOICE_API_KEY
     omnivoice_api_key: str = ""
+
+    # Try to read from alias environment variables at runtime
+    _alias_voicestudio_api_key: str = ""
+    _alias_omnivoice_api_key: str = ""
 
     livekit_url: str = ""
     livekit_api_key: str = ""

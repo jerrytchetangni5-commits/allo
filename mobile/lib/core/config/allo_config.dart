@@ -1,29 +1,6 @@
 /// Réglages de compilation d'Allo, tous passés par `--dart-define`.
 /// Aucun secret n'a sa place ici.
 abstract final class AlloConfig {
-  /// `--dart-define=ALLO_REAL_CALLS=true` : utilise le vrai service LiveKit
-  /// au lieu de l'appel simulé. Exige ALLO_API_BASE et un jeton utilisateur.
-  static const bool realCalls = bool.fromEnvironment('ALLO_REAL_CALLS');
-
-  /// Adresse du relais FastAPI, par exemple `http://192.168.1.20:8001`.
-  static const String apiBaseUrl =
-      String.fromEnvironment('ALLO_API_BASE', defaultValue: '');
-
-  /// Jeton de test passé à la compilation, en attendant l'écran de connexion.
-  /// Ne jamais livrer un binaire avec cette valeur : elle est lisible dans l'APK.
-  static const String debugAuthToken =
-      String.fromEnvironment('ALLO_AUTH_TOKEN', defaultValue: '');
-
-  /// `--dart-define=ALLO_TEST_CALL_ID=<uuid>` : raccourci de développement.
-  /// Au lancement, l'application entre directement dans cet appel sans passer
-  /// par l'écran « appel entrant ». À retirer une fois le flux réel câblé.
-  static const String testCallId =
-      String.fromEnvironment('ALLO_TEST_CALL_ID', defaultValue: '');
-
-  /// Vrai si un appel réel est possible (service + adresse + jeton).
-  static bool get canMakeRealCalls =>
-      realCalls && apiBaseUrl.isNotEmpty && debugAuthToken.isNotEmpty;
-
   /// `--dart-define=ALLO_FIREBASE=true` : active Firebase Cloud Messaging réel.
   /// Nécessite google-services.json (Android) et GoogleService-Info.plist (iOS).
   static const bool useFirebase = bool.fromEnvironment('ALLO_FIREBASE');
@@ -42,4 +19,38 @@ abstract final class AlloConfig {
   /// `--dart-define=ALLO_MIN_RECORD_SECONDS=5` pour accélérer les essais.
   static const int minRecordingSeconds =
       int.fromEnvironment('ALLO_MIN_RECORD_SECONDS', defaultValue: 12);
+
+  /// `--dart-define=ALLO_MOCK_AUDIO=true` : revient aux niveaux et à l'aperçu
+  /// simulés (utile sur un appareil sans micro). Par défaut, micro et lecture
+  /// réels : c'est le comportement attendu de l'application.
+  static const bool mockAudio = bool.fromEnvironment('ALLO_MOCK_AUDIO');
+
+  /// Appel réel : URL du serveur LiveKit, jeton de salle et nom de la salle.
+  ///
+  /// Le jeton est à durée limitée et se fabrique côté serveur ; en
+  /// développement il vient de `scripts/dev-tokens.py`. Rien de tout cela ne
+  /// doit être livré dans une version publique : sans ces valeurs, l'app reste
+  /// en mode démonstration.
+  static const String livekitUrl =
+      String.fromEnvironment('ALLO_LIVEKIT_URL');
+  static const String livekitToken =
+      String.fromEnvironment('ALLO_LIVEKIT_TOKEN');
+  static const String livekitRoom = String.fromEnvironment('ALLO_ROOM');
+
+  /// Service d'appel du reseau (backend FastAPI) : signalisation, liste des
+  /// correspondants en ligne, acces LiveKit. Vide = pas d'appel reseau.
+  ///
+  /// `--dart-define=ALLO_API_URL=http://192.168.1.20:8000` en developpement.
+  static const String apiUrl = String.fromEnvironment('ALLO_API_URL');
+
+  /// Vrai si l'application peut appeler d'autres appareils (service d'appel).
+  static bool get networkCalls => apiUrl.trim().isNotEmpty;
+
+  /// Interlocuteur affiché pour l'appel de test.
+  static const String testPeerName =
+      String.fromEnvironment('ALLO_PEER_NAME', defaultValue: 'Mateo Alvarez');
+
+  /// Vrai si un vrai appel est possible (serveur + jeton fournis).
+  static bool get realCalls =>
+      livekitUrl.trim().isNotEmpty && livekitToken.trim().isNotEmpty;
 }
