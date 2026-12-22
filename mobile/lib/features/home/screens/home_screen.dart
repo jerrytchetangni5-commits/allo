@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:allo/core/models/call_models.dart';
 import 'package:allo/core/models/voice_models.dart';
 import 'package:allo/core/providers.dart';
+import 'package:allo/core/dev/test_call_bootstrap.dart';
 import 'package:allo/core/router/app_router.dart';
 import 'package:allo/core/theme/app_theme.dart';
 import 'package:allo/core/utils/haptics.dart';
@@ -21,6 +22,7 @@ class HomeScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    maybeStartTestCall(context, ref);
     final status = ref.watch(voiceProfileStatusProvider);
     final notifications = ref.watch(notificationServiceProvider);
     final ready = status == VoiceProfileStatus.ready;

@@ -25,6 +25,13 @@ dependencies:
   # Firebase Cloud Messaging (notifications d'appel). Non initialisé en mode démo.
   firebase_core: any
   firebase_messaging: any
+  material_ui: ^1.1.0
+  cupertino_icons: ^1.0.8
+  supabase_flutter: ^2.18.5
+  provider: ^6.1.6
+  intl: ^0.20.3
+  just_audio: ^0.10.6
+  path_provider: ^2.1.7
   record: ^7.2.0
   audioplayers: ^6.8.1
   livekit_client: ^2.15.0
