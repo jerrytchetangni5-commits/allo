@@ -34,6 +34,8 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(voice.router)
+    # Memes operations sous le prefixe /api attendu par l'application mobile.
+    app.include_router(voice.api_router)
     app.include_router(calls.router)
     # Signalisation d'essai (memoire vive) : permet a deux appareils de
     # s'appeler vraiment sans Supabase. Voir app/routers/dev_calls.py.

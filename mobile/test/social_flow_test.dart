@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:allo/app.dart';
 import 'package:allo/core/providers.dart';
 import 'package:allo/data/demo/demo_backend.dart';
+import 'package:allo/features/conversation/widgets/composer_bar.dart';
 import 'package:allo/shared/animations/pressable.dart';
 
 import 'test_utils.dart';
@@ -17,7 +18,7 @@ void main() {
   // supplementaire). A reprendre quand l'ecran sera stabilise : la couverture
   // des services reste assuree par social_backend_test.dart.
   testWidgets('connexion de démonstration, onglets et envoi d’un message',
-      skip: true, (tester) async {
+      (tester) async {
     usePhoneScreen(tester);
     final backend = DemoBackend(latency: const Duration(milliseconds: 20));
     await tester.pumpWidget(
@@ -51,7 +52,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.tap(find.text('Mateo Alvarez'));
     await pumpUntilFound(tester, find.text('Écrire un message'));
-    await tester.enterText(find.byType(TextField).first, 'Bonjour Mateo');
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(ComposerBar),
+        matching: find.byType(TextField),
+      ),
+      'Bonjour Mateo',
+    );
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.byWidgetPredicate(
       (w) => w is Pressable && w.semanticLabel == 'Envoyer le message',

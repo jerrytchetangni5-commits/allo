@@ -69,6 +69,7 @@ class SignalingClient {
   CallSession? _session;
   WebSocket? _socket;
   Timer? _retry;
+  Timer? _keepAlive;
   bool _closing = false;
   final StreamController<SignalingEvent> _events =
       StreamController<SignalingEvent>.broadcast();
@@ -202,6 +203,17 @@ class SignalingClient {
         url.replace(queryParameters: {'cle': cle}).toString(),
       ).timeout(timeout);
       _socket = socket;
+      debugPrint('Allo : file d’événements ouverte');
+      // Un ping régulier garde la connexion vivante (Android endort les
+      // sockets inactives) et révèle vite une liaison morte.
+      _keepAlive?.cancel();
+      _keepAlive = Timer.periodic(const Duration(seconds: 20), (_) {
+        try {
+          socket.add('ping');
+        } catch (_) {
+          _scheduleReconnect();
+        }
+      });
       socket.listen(
         (message) {
           try {
@@ -213,6 +225,10 @@ class SignalingClient {
           }
         },
         onDone: () {
+          debugPrint(
+            'Allo : file d’événements fermée (code ${socket.closeCode}, '
+            'raison ${socket.closeReason})',
+          );
           // 4401 : le service d'appel ne connaît plus cette session (redemarrage
           // du backend). Inutile de reessayer : on previent l'interface.
           if (socket.closeCode == 4401) {
@@ -236,6 +252,8 @@ class SignalingClient {
 
   void _scheduleReconnect() {
     _socket = null;
+    _keepAlive?.cancel();
+    _keepAlive = null;
     if (_closing) return;
     _retry?.cancel();
     _retry = Timer(const Duration(seconds: 3), () => unawaited(_openSocket()));
@@ -307,6 +325,7 @@ class SignalingClient {
 
   void dispose() {
     _closing = true;
+    _keepAlive?.cancel();
     _retry?.cancel();
     _retry = null;
     unawaited(_socket?.close() ?? Future<void>.value());

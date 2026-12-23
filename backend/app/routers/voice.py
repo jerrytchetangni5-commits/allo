@@ -112,3 +112,44 @@ async def delete_my_voice_profile(user: CurrentUser, supabase: SupabaseDep) -> N
                 ) from exc
     supabase.table("voice_profiles").delete().eq("user_id", user["id"]).execute()
     return None
+
+
+# --- Compatibilité avec le contrat du module social (M4) ---------------------
+# L'application appelle `DELETE /api/voice/{id}` (cahier des charges §3.2).
+# On sert donc la même opération sous ce chemin, en vérifiant que l'identifiant
+# du chemin est bien celui du profil de l'utilisateur connecté : personne ne
+# peut supprimer la voix d'un autre.
+
+api_router = APIRouter(prefix="/api", tags=["voice-compat"])
+
+
+@api_router.delete("/voice/{voice_profile_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_voice_profile_by_id(
+    voice_profile_id: str,
+    user: CurrentUser,
+    supabase: SupabaseDep,
+) -> None:
+    profile = (
+        supabase.table("voice_profiles")
+        .select("id,voicestudio_profile_id")
+        .eq("user_id", user["id"])
+        .limit(1)
+        .execute()
+    )
+    if not profile.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profil vocal introuvable")
+    ligne = profile.data[0]
+    if str(ligne.get("id")) != voice_profile_id and str(ligne.get("voicestudio_profile_id")) != voice_profile_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Ce n'est pas votre profil vocal")
+
+    remote_id = str(ligne.get("voicestudio_profile_id") or "").strip()
+    if remote_id:
+        try:
+            await delete_voice_profile(remote_id)
+        except VoiceStudioError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Suppression distante du profil vocal indisponible",
+            ) from exc
+    supabase.table("voice_profiles").delete().eq("user_id", user["id"]).execute()
+    return None

@@ -101,6 +101,9 @@ class ContactsScreen extends ConsumerWidget {
         state.visible,
         (id) => presence[id] ?? PresenceInfo.unknown,
       );
+      // Le panneau « Appels réels » est le premier élément de la liste : il
+      // défile avec les contacts et ne peut donc plus déborder de l'écran.
+      final avecAppels = AlloConfig.networkCalls;
       body = ListView.builder(
         padding: const EdgeInsets.fromLTRB(
           AlloSpace.gutter,
@@ -108,9 +111,15 @@ class ContactsScreen extends ConsumerWidget {
           AlloSpace.sm,
           AlloSpace.xl,
         ),
-        itemCount: contacts.length,
+        itemCount: contacts.length + (avecAppels ? 1 : 0),
         itemBuilder: (context, index) {
-          final contact = contacts[index];
+          if (avecAppels && index == 0) {
+            return const Padding(
+              padding: EdgeInsets.only(right: AlloSpace.sm),
+              child: NetworkCallsPanel(),
+            );
+          }
+          final contact = contacts[index - (avecAppels ? 1 : 0)];
           return ListItemAppear(
             index: index,
             child: Column(
@@ -178,18 +187,6 @@ class ContactsScreen extends ConsumerWidget {
             style: AlloText.caption.copyWith(color: AlloColors.mist),
           ),
         ),
-        // Appels réels : nom, langue, présence et appel direct. Sans backend
-        // d'appel configuré, ce bloc n'apparaît pas.
-        if (AlloConfig.networkCalls)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(
-              AlloSpace.gutter,
-              AlloSpace.md,
-              AlloSpace.gutter,
-              0,
-            ),
-            child: NetworkCallsPanel(),
-          ),
         Expanded(child: body),
       ],
     );

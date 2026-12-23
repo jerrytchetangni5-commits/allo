@@ -50,3 +50,7 @@ bench/vendor/
 
 # artefacts locaux de l'assistant
 .freepi/
+
+# Fichiers de travail temporaires (listings locaux)
+file_list.txt
+listing.txt
