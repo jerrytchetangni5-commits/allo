@@ -40,7 +40,7 @@ class Settings(BaseSettings):
         """URL WebSocket de synthese, deduite de VOICESTUDIO_URL.
 
         La route HTTP /v1/audio/speech ne sait pas streamer : le flux passe par
-        /ws/tts (verifie dans le code du moteur, voir docs/ws-tts-protocole.md).
+        /ws/tts (verifie dans le code du moteur).
         """
         base = self.voicestudio_url.rstrip("/")
         if base.startswith("https://"):

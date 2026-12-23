@@ -6,7 +6,7 @@ rien de tout cela, il demande et il obeit.
 
 Etat reel au 18/12/2026 : **ces routes n'existent pas encore** dans `relay` (il n'expose
 que les routes client `/calls`, `/calls/{id}/accept`, `/token`...). Ce module implemente le
-cote agent contre un contrat minimal, decrit dans `docs/relay-api-interne.md`, pour que le
+cote agent contre le contrat interne du backend (`/internal/calls/...`), pour que le
 backend n'ait plus qu'a le brancher de son cote.
 
 Consequences assumees :

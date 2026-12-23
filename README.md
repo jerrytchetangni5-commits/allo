@@ -7,11 +7,11 @@ Application mobile Android prioritaire de messagerie sociale avec traduction voc
 - `backend/` contient le relais FastAPI, les contrats Supabase et les migrations SQL.
 - `agent/` contient le worker LiveKit et les étapes Deepgram, Gemini et VoiceStudio.
 - `mobile/` contient le projet Flutter et les parcours UI. Il est relié au schéma Supabase réel, au profil vocal (`/voice/profiles/sample`) et aux appels (`/calls` + LiveKit) ; le mode démonstration reste disponible sans backend.
-- `docs/` regroupe le plan, l’architecture, le protocole de relais et le cahier des charges.
+- `docs/` contient le rapport de projet (`Rapport_du_projet_allo.pdf`) et ses diagrammes.
 - `infra/`, `bench/` et `scripts/` contiennent l’environnement local, les mesures IA et les outils de développement.
 - `api/` (Laravel/MySQL) et `server/` (ancienne API V2) sont conservés comme éléments historiques. Le backend V3 de référence est `backend/` avec Supabase.
 
-Le PDF final `docs/rapport_projet.pdf` demandé par le cahier des charges n’est pas encore présent.
+Le rapport final est dans `docs/Rapport_du_projet_allo.pdf` (diagrammes dans `docs/diagrammes/`).
 
 ## Lancer les vérifications
 
