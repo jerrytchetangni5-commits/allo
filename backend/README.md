@@ -22,7 +22,8 @@ cp .env.example .env  # puis remplir les vraies valeurs
 ```bash
 cd backend
 source .venv/bin/activate
-uvicorn app.main:app --reload --port 8000
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 Docker :
@@ -30,6 +31,25 @@ Docker :
 cd backend
 docker compose up --build
 ```
+
+## Déploiement public (Render / Fly / Railway)
+
+Le backend est déployable via `backend/Dockerfile` (recommandé) ou buildpack Python. Le conteneur écoute sur `$PORT`.
+
+- **Render** : utiliser le blueprint `render.yaml` à la racine (service `allo-backend`, `rootDir: backend`, healthcheck `/health`). Renseigner les secrets dans le dashboard.
+- **Railway** : créer un service depuis le repo, root `backend/` (ou Dockerfile), start/Procfile fourni (`backend/Procfile`). Ajouter les variables d'env.
+- **Fly** : `fly launch` depuis `backend/` avec le Dockerfile, puis `fly secrets set ...`.
+
+Variables à définir côté plateforme (ne jamais committer les valeurs) : `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `INTERNAL_API_SECRET`, `CORS_ORIGINS`.
+
+Sécurité recommandée en public :
+- `ENABLE_DEV_ROUTES=false` (routes `/dev/*` = mémoire vive, clé session sans auth forte, peut lancer un agent local).
+- `AGENT_AUTOSTART=false` (backend hébergé seul).
+- `ENABLE_DOCS=false`.
+- `CORS_ORIGINS` restreint à l'origine exacte du front/collaborateur (pas `*`).
+- Ne jamais exposer `SUPABASE_SERVICE_ROLE_KEY` au frontend/mobile.
+
+Pour un test rapide sans hébergement : tunnel local (`ngrok http 8000` / `cloudflared tunnel --url http://localhost:8000`) avec les mêmes précautions.
 
 ## Routes
 
