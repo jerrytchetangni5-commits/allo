@@ -19,6 +19,7 @@ class ContactTile extends ConsumerWidget {
     required this.contact,
     required this.onTap,
     this.onCall,
+    this.onRemove,
   });
 
   final Contact contact;
@@ -26,6 +27,9 @@ class ContactTile extends ConsumerWidget {
 
   /// Lance un appel via le module Voix & Appels ; absent : pas de bouton.
   final VoidCallback? onCall;
+
+  /// Retire le contact (mode réel) ; absent : pas de bouton.
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -96,6 +100,17 @@ class ContactTile extends ConsumerWidget {
             child: const Padding(
               padding: EdgeInsets.all(AlloSpace.md),
               child: AlloIcon(AlloGlyph.phone, size: 22, color: AlloColors.bone),
+            ),
+          ),
+        if (onRemove != null)
+          Pressable(
+            onPressed: onRemove,
+            semanticLabel: 'Retirer ${contact.displayName}',
+            haptic: HapticKind.medium,
+            minSize: AlloSpace.touch,
+            child: const Padding(
+              padding: EdgeInsets.all(AlloSpace.md),
+              child: AlloIcon(AlloGlyph.trash, size: 20, color: AlloColors.stone),
             ),
           ),
       ],

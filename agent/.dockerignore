@@ -1,0 +1,15 @@
+# Contexte de construction de l'image du worker.
+# Sans ce fichier, `COPY . .` embarquerait le venv Windows local, les tests et surtout
+# `.env` (cles Deepgram/Gemini/VoiceStudio) dans l'image.
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+tests/
+scripts/
+.env
+.env.*
+*.log
+Dockerfile
+.dockerignore

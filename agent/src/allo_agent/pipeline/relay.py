@@ -32,6 +32,7 @@ __all__ = [
     "NoRelay",
     "RelayClient",
     "RelayError",
+    "VoiceNoteJob",
     "signature",
 ]
 
@@ -72,6 +73,19 @@ class Mission:
             raise ValueError(f"raison inconnue : {self.reason}")
         if self.enabled and self.reason is not None:
             raise ValueError("une mission active ne peut pas avoir de raison de refus")
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceNoteJob:
+    """Note vocale en attente, telle que le backend la decrit au worker."""
+
+    voice_message_id: str
+    message_id: str
+    sender_id: str
+    source_language: str
+    target_language: str
+    voice: str
+    audio_path: str
 
 
 def signature(secret: str, body: bytes) -> str:
@@ -177,6 +191,60 @@ class RelayClient:
             {"call_id": call_id, "translated_seconds": valeur},
         )
 
+    # ------------------------------------------------------------- notes vocales
+
+    async def claim_voice_message(self) -> VoiceNoteJob | None:
+        """Reserve la prochaine note vocale `en_attente` aupres du backend.
+
+        Returns:
+            Le travail a traiter, ou `None` si la file est vide.
+        """
+        donnees = await self._post_json("/internal/voice-messages/claim", {})
+        brut = donnees.get("job")
+        if brut is None:
+            return None
+        if not isinstance(brut, dict):
+            raise RelayError(f"travail de note vocale illisible : {brut!r}"[:300])
+        try:
+            return VoiceNoteJob(
+                voice_message_id=str(brut["voice_message_id"]),
+                message_id=str(brut["message_id"]),
+                sender_id=str(brut["sender_id"]),
+                source_language=str(brut["source_language"]),
+                target_language=str(brut["target_language"]),
+                voice=str(brut.get("voice") or ""),
+                audio_path=str(brut.get("audio_path") or ""),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RelayError(f"travail de note vocale illisible : {brut!r}"[:300]) from exc
+
+    async def voice_message_audio(self, voice_message_id: str) -> bytes:
+        """Telecharge l'audio original d'une note vocale (octets bruts)."""
+        return await self._get_bytes(f"/internal/voice-messages/{voice_message_id}/audio")
+
+    async def upload_voice_message_audio(
+        self,
+        voice_message_id: str,
+        audio: bytes,
+        *,
+        content_type: str = "audio/mp4",
+    ) -> dict:
+        """Envoie l'audio traduit au backend (stockage Storage prive)."""
+        return await self._post_raw(
+            f"/internal/voice-messages/{voice_message_id}/audio",
+            audio,
+            content_type=content_type,
+        )
+
+    async def update_voice_message(
+        self, voice_message_id: str, **champs: object
+    ) -> dict:
+        """Met a jour une note vocale (statut, transcription, traduction...)."""
+        donnees = await self._patch(
+            f"/internal/voice-messages/{voice_message_id}", dict(champs)
+        )
+        return donnees
+
     # ------------------------------------------------------------------ interne
 
     async def _get(self, chemin: str) -> dict:
@@ -187,7 +255,19 @@ class RelayClient:
 
         return self._verifier(reponse)
 
+    async def _get_bytes(self, chemin: str) -> bytes:
+        try:
+            reponse = await self._client.get(f"{self._base_url}{chemin}", headers=self._entetes(b""))
+        except httpx.HTTPError as exc:
+            raise RelayError(f"backend injoignable ({type(exc).__name__}) : {exc or 'sans detail'}") from exc
+        if reponse.status_code >= 400:
+            raise RelayError(f"backend {reponse.status_code} : {reponse.text[:200]}")
+        return bytes(reponse.content)
+
     async def _post(self, chemin: str, charge: dict) -> None:
+        await self._post_json(chemin, charge)
+
+    async def _post_json(self, chemin: str, charge: dict) -> dict:
         corps = _encoder(charge)
         try:
             reponse = await self._client.post(
@@ -198,7 +278,30 @@ class RelayClient:
         except httpx.HTTPError as exc:
             raise RelayError(f"backend injoignable ({type(exc).__name__}) : {exc or 'sans detail'}") from exc
 
-        self._verifier(reponse)
+        return self._verifier(reponse)
+
+    async def _post_raw(self, chemin: str, corps: bytes, *, content_type: str) -> dict:
+        try:
+            reponse = await self._client.post(
+                f"{self._base_url}{chemin}",
+                content=corps,
+                headers={**self._entetes(corps), "Content-Type": content_type},
+            )
+        except httpx.HTTPError as exc:
+            raise RelayError(f"backend injoignable ({type(exc).__name__}) : {exc or 'sans detail'}") from exc
+        return self._verifier(reponse)
+
+    async def _patch(self, chemin: str, charge: dict) -> dict:
+        corps = _encoder(charge)
+        try:
+            reponse = await self._client.patch(
+                f"{self._base_url}{chemin}",
+                content=corps,
+                headers={**self._entetes(corps), "Content-Type": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            raise RelayError(f"backend injoignable ({type(exc).__name__}) : {exc or 'sans detail'}") from exc
+        return self._verifier(reponse)
 
     def _entetes(self, corps: bytes) -> dict[str, str]:
         return {

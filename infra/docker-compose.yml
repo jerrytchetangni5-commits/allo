@@ -27,6 +27,23 @@ services:
       - hf-cache:/root/.cache/huggingface
     restart: unless-stopped
 
+  # API metier. Sur un hebergement, c'est le point d'entree public :
+  #   docker compose up -d backend voicestudio agent
+  # En developpement on la lance sur l'hote (uv run python -m app.main) pour le rechargement.
+  backend:
+    profiles: ["full"]
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    env_file:
+      - ../backend/.env
+    environment:
+      # Le worker est un conteneur dedie : le backend ne doit lancer aucun agent local.
+      AGENT_AUTOSTART: "false"
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
   # Profil "agent" : phase 8 seulement. En developpement, l'agent tourne sur l'hote
   # (uv run python -m allo_agent dev) pour beneficier du rechargement a chaud.
   agent:
@@ -36,9 +53,14 @@ services:
       dockerfile: Dockerfile
     env_file:
       - ../agent/.env
+    # Mode hebergement : le worker s'enregistre aupres de LiveKit et recoit les salles.
+    # (`dev` exige --room et ne convient pas a un conteneur sans supervision.)
+    command: ["python", "-m", "allo_agent", "worker"]
     environment:
       # Dans le reseau Docker, l'agent joint VoiceStudio par son nom de service.
       VOICESTUDIO_URL: http://voicestudio:3900
+      # Le backend tourne sur l'hote (uvicorn) : le conteneur l'atteint par cette adresse.
+      RELAY_URL: http://host.docker.internal:8000
       # LIVEKIT_URL doit joindre l'hote depuis le conteneur (host.docker.internal).
     extra_hosts:
       - "host.docker.internal:host-gateway"

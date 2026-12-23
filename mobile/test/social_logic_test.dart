@@ -262,11 +262,11 @@ void main() {
       expect(AppFailure.fromStatus(400).statusCode, 400);
     });
 
-    test('historique : contrat en attente, aucune route inventée', () async {
+    test('historique non configuré : erreur explicite, aucune route inventée', () async {
       await expectLater(
         UnconfiguredCallHistoryRepository().fetch(),
         throwsA(isA<AppFailure>()
-            .having((e) => e.kind, 'kind', FailureKind.contractPending)),
+            .having((e) => e.kind, 'kind', FailureKind.notConfigured)),
       );
     });
 

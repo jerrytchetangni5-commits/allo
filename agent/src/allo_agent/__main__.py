@@ -148,6 +148,25 @@ def _analyseur() -> argparse.ArgumentParser:
         "--segment-chars", type=int, default=180, help="longueur maximale d'un segment"
     )
 
+    notes = sous_analyseurs.add_parser(
+        "notes",
+        help="worker des notes vocales : consomme la file voice_messages du backend",
+    )
+    notes.add_argument(
+        "--segment-chars", type=int, default=180, help="longueur maximale d'un segment"
+    )
+    notes.add_argument(
+        "--poll-interval",
+        type=float,
+        default=2.0,
+        help="attente entre deux interrogations de la file (secondes)",
+    )
+    notes.add_argument(
+        "--once",
+        action="store_true",
+        help="traite la file disponible puis s'arrete",
+    )
+
     return analyseur
 
 
@@ -193,6 +212,47 @@ async def _note(args: argparse.Namespace) -> int:
     if not resultat.complete:
         print(f"partiel : {len(resultat.failures)} segment(s) en echec")
 
+    return 0
+
+
+async def _notes(args: argparse.Namespace) -> int:
+    """Worker des notes vocales : file `voice_messages` du backend."""
+    manquantes = settings.missing()
+    if manquantes:
+        print("cles manquantes : " + ", ".join(manquantes))
+        return 1
+    if not settings.relay_url.strip():
+        print("RELAY_URL manquant : le worker des notes a besoin du backend")
+        return 1
+
+    from .voice_notes_worker import VoiceNotesWorker
+
+    transcriber = DeepgramTranscriber(settings.deepgram_api_key)
+    translator = GeminiTranslator(settings.gemini_api_key, settings.gemini_model)
+    flux = _client_voix()
+    relay = RelayClient(settings.relay_url, settings.internal_api_secret)
+
+    worker = VoiceNotesWorker(
+        relay=relay,
+        transcriber=transcriber,
+        translator=translator,
+        synthesizer=flux,
+        segment_chars=args.segment_chars,
+        poll_interval=args.poll_interval,
+    )
+
+    try:
+        if args.once:
+            traitees = await worker.drain()
+            print(f"{traitees} note(s) vocale(s) traitee(s)")
+        else:
+            print("worker des notes vocales demarre (Ctrl+C pour arreter)")
+            await worker.run_forever()
+    finally:
+        await transcriber.aclose()
+        await translator.aclose()
+        await flux.close()
+        await relay.aclose()
     return 0
 
 
@@ -284,7 +344,7 @@ def run(argv: list[str]) -> int:
         return check()
 
     logging.basicConfig(
-        level=logging.INFO if args.commande in ("dev", "worker") else logging.WARNING,
+        level=logging.INFO if args.commande in ("dev", "worker", "notes") else logging.WARNING,
         format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
         datefmt="%H:%M:%S",
     )
@@ -292,6 +352,8 @@ def run(argv: list[str]) -> int:
     try:
         if args.commande == "note":
             return asyncio.run(_note(args))
+        if args.commande == "notes":
+            return asyncio.run(_notes(args))
         if args.commande == "dev":
             return asyncio.run(_dev(args))
         if args.commande == "worker":

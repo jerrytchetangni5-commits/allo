@@ -3,7 +3,7 @@ import math
 from datetime import date, datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -76,6 +76,22 @@ class VoiceMessageUpdate(BaseModel):
     audio_traduit_url: str | None = None
     langue_originale: str | None = Field(default=None, max_length=10)
     langue_destination: str | None = Field(default=None, max_length=10)
+
+
+class VoiceMessageJobOut(BaseModel):
+    """Note vocale a traduire, telle que le worker en a besoin."""
+
+    voice_message_id: str
+    message_id: str
+    sender_id: str
+    source_language: str
+    target_language: str
+    voice: str
+    audio_path: str
+
+
+class VoiceMessageClaimOut(BaseModel):
+    job: VoiceMessageJobOut | None = None
 
 
 def _period_start() -> date:
@@ -385,7 +401,7 @@ def report_usage(call_id: str, body: UsageIn, supabase: SupabaseDep) -> None:
 def _get_voice_message(supabase, voice_message_id: str) -> dict:
     res = (
         supabase.table("voice_messages")
-        .select("id,message_id,statut")
+        .select("id,message_id,statut,audio_original_url,audio_traduit_url,langue_originale,langue_destination")
         .eq("id", voice_message_id)
         .limit(1)
         .execute()
@@ -393,6 +409,198 @@ def _get_voice_message(supabase, voice_message_id: str) -> dict:
     if not res.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note vocale introuvable")
     return res.data[0]
+
+
+def _get_message(supabase, message_id: str) -> dict:
+    res = (
+        supabase.table("messages")
+        .select("id,conversation_id,sender_id,langue_originale,contenu")
+        .eq("id", message_id)
+        .limit(1)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message introuvable")
+    return res.data[0]
+
+
+def _audio_path(stored: Any, sender_id: str, message_id: str, *, translated: bool = False) -> str:
+    suffix = ".traduit" if translated else ""
+    default = f"{sender_id}/{message_id}{suffix}.m4a"
+    value = str(stored or "").strip()
+    if not value:
+        return default
+    marker = "/voice-notes/"
+    if marker in value:
+        value = value.split(marker, 1)[1]
+    if value.startswith(("http://", "https://")):
+        return default
+    value = value.lstrip("/")
+    if value.startswith("voice-notes/"):
+        value = value[len("voice-notes/") :]
+    return value or default
+
+
+def _recipient_language(supabase, conversation_id: str, sender_id: str) -> str | None:
+    try:
+        members = (
+            supabase.table("conversation_members")
+            .select("user_id")
+            .eq("conversation_id", conversation_id)
+            .execute()
+        ).data or []
+    except Exception:  # noqa: BLE001
+        return None
+    for member in members:
+        uid = str(member.get("user_id") or "")
+        if uid and uid != sender_id:
+            profile = _get_profile(supabase, uid) or {}
+            return _language(profile.get("langue"), "") or None
+    return None
+
+
+@router.post("/voice-messages/claim", response_model=VoiceMessageClaimOut)
+def claim_voice_message(supabase: SupabaseDep) -> VoiceMessageClaimOut:
+    """Reserve la plus ancienne note vocale `en_attente` pour le worker."""
+    pending = (
+        supabase.table("voice_messages")
+        .select("id,message_id,audio_original_url,langue_originale,langue_destination")
+        .eq("statut", "en_attente")
+        .order("created_at")
+        .limit(1)
+        .execute()
+    )
+    if not pending.data:
+        return VoiceMessageClaimOut(job=None)
+
+    row = pending.data[0]
+    voice_message_id = str(row["id"])
+    try:
+        claimed = (
+            supabase.table("voice_messages")
+            .update({"statut": "en_traitement"})
+            .eq("id", voice_message_id)
+            .eq("statut", "en_attente")
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Reclamation de la note vocale impossible",
+        ) from exc
+    if not claimed.data:
+        return VoiceMessageClaimOut(job=None)
+
+    message_id = str(row.get("message_id") or "")
+    try:
+        message = _get_message(supabase, message_id)
+    except HTTPException:
+        supabase.table("voice_messages").update({"statut": "erreur"}).eq(
+            "id", voice_message_id
+        ).execute()
+        return VoiceMessageClaimOut(job=None)
+
+    sender_id = str(message.get("sender_id") or "")
+    sender_profile = _get_profile(supabase, sender_id) or {}
+    source_language = _language(
+        row.get("langue_originale") or message.get("langue_originale") or sender_profile.get("langue"),
+        "fr",
+    )
+    target_language = _language(
+        row.get("langue_destination")
+        or _recipient_language(supabase, str(message.get("conversation_id") or ""), sender_id),
+        source_language,
+    )
+    voice_row = _get_voice_profile(supabase, sender_id)
+    voice = ""
+    if voice_row and voice_row.get("consentement") and voice_row.get("voicestudio_profile_id"):
+        voice = str(voice_row["voicestudio_profile_id"])
+
+    return VoiceMessageClaimOut(
+        job=VoiceMessageJobOut(
+            voice_message_id=voice_message_id,
+            message_id=message_id,
+            sender_id=sender_id,
+            source_language=source_language,
+            target_language=target_language,
+            voice=voice,
+            audio_path=_audio_path(
+                row.get("audio_original_url"), sender_id, message_id
+            ),
+        )
+    )
+
+
+@router.get("/voice-messages/{voice_message_id}/audio")
+def download_voice_message_audio(
+    voice_message_id: str, supabase: SupabaseDep
+) -> Response:
+    """Renvoie les octets de la note vocale originale au worker."""
+    voice_message_id = ensure_uuid(voice_message_id, "voice_message_id")
+    voice_message = _get_voice_message(supabase, voice_message_id)
+    message = _get_message(supabase, str(voice_message.get("message_id") or ""))
+    sender_id = str(message.get("sender_id") or "")
+    path = _audio_path(
+        voice_message.get("audio_original_url"),
+        sender_id,
+        str(message.get("id") or ""),
+    )
+    try:
+        data = supabase.storage.from_("voice-notes").download(path)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Telechargement de l'audio original impossible",
+        ) from exc
+    if isinstance(data, (bytearray, memoryview)):
+        data = bytes(data)
+    if not isinstance(data, bytes):
+        content = getattr(data, "content", None)
+        data = bytes(content) if content is not None else b""
+    if not data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio original vide")
+    return Response(content=data, media_type="audio/mp4")
+
+
+@router.post("/voice-messages/{voice_message_id}/audio")
+async def upload_voice_message_audio(
+    voice_message_id: str, request: Request, supabase: SupabaseDep
+) -> dict:
+    """Recoit l'audio traduit du worker, le stocke et met a jour la note."""
+    voice_message_id = ensure_uuid(voice_message_id, "voice_message_id")
+    voice_message = _get_voice_message(supabase, voice_message_id)
+    message = _get_message(supabase, str(voice_message.get("message_id") or ""))
+    sender_id = str(message.get("sender_id") or "")
+    message_id = str(message.get("id") or "")
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Audio traduit vide")
+
+    path = f"{sender_id}/{message_id}.traduit.m4a"
+    content_type = request.headers.get("content-type") or "audio/mp4"
+    try:
+        supabase.storage.from_("voice-notes").upload(
+            path, data, {"content-type": content_type, "upsert": "true"}
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Stockage de l'audio traduit impossible",
+        ) from exc
+
+    audio_url = f"voice-notes/{path}"
+    res = (
+        supabase.table("voice_messages")
+        .update({"audio_traduit_url": audio_url})
+        .eq("id", voice_message_id)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Mise a jour de la note vocale impossible",
+        )
+    return {"path": path, "audio_traduit_url": audio_url}
 
 
 @router.patch("/voice-messages/{voice_message_id}")

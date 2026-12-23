@@ -3,17 +3,29 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:allo/core/config/allo_config.dart';
 import 'package:allo/core/errors/app_failure.dart';
+import 'package:allo/core/models/call_models.dart';
 import 'package:allo/core/providers.dart';
 import 'package:allo/core/utils/loadable.dart';
 import 'package:allo/features/auth/providers/auth_providers.dart';
 import 'package:allo/features/call_history/repositories/call_history_repository.dart';
+import 'package:allo/features/contacts/providers/contacts_providers.dart';
 import 'package:allo/shared/models/call_log_entry.dart';
 
 final callHistoryRepositoryProvider = Provider<CallHistoryRepository>((ref) {
   if (AlloConfig.isDemo) {
     return DemoCallHistoryRepository(ref.watch(demoBackendProvider));
   }
-  return UnconfiguredCallHistoryRepository();
+  final callsApi = ref.watch(callsApiProvider);
+  final userId = ref.watch(currentUserIdProvider);
+  if (callsApi == null || userId == null) {
+    return UnconfiguredCallHistoryRepository();
+  }
+  final contacts = ref.watch(contactsRepositoryProvider);
+  return RemoteCallHistoryRepository(
+    callsApi: callsApi,
+    userId: userId,
+    loadContacts: contacts.fetchContacts,
+  );
 });
 
 enum CallFilter { all, outgoing, incoming, missed }
@@ -49,8 +61,15 @@ class CallHistoryController extends Notifier<CallHistoryState> {
     final userId = ref.watch(currentUserIdProvider);
     final subscription =
         repository.changes.listen((_) => reload(silent: true));
+    final callSubscription = ref
+        .watch(callServiceProvider)
+        .snapshots
+        .listen((snapshot) {
+      if (snapshot.phase == CallPhase.ended) reload(silent: true);
+    });
     ref.onDispose(() {
       subscription.cancel();
+      callSubscription.cancel();
       _generation++;
     });
     if (userId != null) {

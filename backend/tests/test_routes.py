@@ -325,3 +325,32 @@ def test_caller_cannot_accept_own_call():
     c, _ = make_client(data)
     r = c.post(f"/calls/{call_id}/accept")
     assert r.status_code == 403
+
+
+def test_list_calls_exposes_translation_fields_for_history():
+    data = {
+        "calls": [
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "caller_id": USER["id"],
+                "receiver_id": RECEIVER,
+                "room_name": "allo-test",
+                "statut": "termine",
+                "duree": 42,
+                "translation_requested": True,
+                "translation_enabled": True,
+                "translation_unavailable_reason": None,
+                "caller_language": "fr",
+                "callee_language": "en",
+            }
+        ]
+    }
+    c, _ = make_client(data)
+    r = c.get("/calls")
+    assert r.status_code == 200
+    call = r.json()["items"][0]
+    assert call["translation_requested"] is True
+    assert call["translation_enabled"] is True
+    assert call["caller_language"] == "fr"
+    assert call["callee_language"] == "en"
+    assert call["duree"] == 42

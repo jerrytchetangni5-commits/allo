@@ -150,6 +150,19 @@ abstract final class VoiceRelayContract {
   }
 }
 
+/// Contrat des routes contacts et annuaire (`backend/app/routers/contacts.py`).
+abstract final class ContactsContract {
+  static const String contactsPath = '/api/contacts';
+  static const String usersSearchPath = '/api/users/search';
+  static String searchPath(String query) =>
+      '$usersSearchPath?q=${Uri.encodeQueryComponent(query)}';
+  static String acceptPath(String userId) =>
+      '$contactsPath/${Uri.encodeComponent(userId)}/accept';
+  static String contactPath(String userId) =>
+      '$contactsPath/${Uri.encodeComponent(userId)}';
+  static const String fieldContactUserId = 'contact_user_id';
+}
+
 /// Contrat du backend FastAPI pour les appels (`backend/app/routers/calls.py`).
 abstract final class CallsContract {
   static const String callsPath = '/calls';

@@ -1,0 +1,116 @@
+# Blueprint Render pour la pile Allo.
+#
+# Trois services, dans cet ordre de dependance :
+#   allo-backend      API FastAPI (Supabase + jetons LiveKit)   -> public
+#   allo-voicestudio  moteur de synthese/clonage vocal          -> prive (8 Go)
+#   allo-agent        worker LiveKit de traduction              -> sortant seulement
+#
+# Les valeurs marquees `sync: false` doivent etre saisies dans le tableau de bord :
+# Render ne les lit pas depuis le depot (et ne doit pas).
+services:
+  # --- API metier -----------------------------------------------------------
+  - type: web
+    name: allo-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    # Seul palier sans moyen de paiement. Il s'endort apres 15 min sans trafic :
+    # le premier appel apres une pause coute ~50 s de reveil.
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: ENABLE_DEV_ROUTES
+        value: "false"
+      - key: ENABLE_DOCS
+        value: "false"
+      # Aucun agent ne doit etre lance par le backend sur un hebergement : le worker
+      # s'enregistre lui-meme aupres de LiveKit.
+      - key: AGENT_AUTOSTART
+        value: "false"
+      - key: MONTHLY_TRANSLATION_QUOTA_SECONDS
+        value: "900"
+
+# ============================================================================
+# SERVICES PAYANTS, DESACTIVES (budget zero)
+#
+# VoiceStudio exige 8 Go de RAM : aucun palier gratuit ne le permet, sur aucun
+# hebergeur. Le worker, lui, doit joindre VoiceStudio par le reseau interne.
+# Tant que le budget est nul, la combinaison qui fonctionne est :
+#   - backend  : ce service Render gratuit (public)
+#   - VoiceStudio + worker : sur la machine de developpement (voir infra/)
+#
+# Le jour ou un budget existe, il suffit de decommenter ce bloc (plan 4c-8g
+# pour le moteur, 1c-2g pour le worker).
+# ============================================================================
+
+#   # --- Moteur de synthese vocale (VoiceStudio) -------------------------------
+#   # Service prive : joignable uniquement depuis le worker, jamais expose a Internet.
+#   # Le cahier des charges exige 8 Go de RAM (PocketTTS sur CPU, fr/en/es) ; les
+#   # paliers gratuits ne conviennent pas.
+#   - type: pserv
+#     name: allo-voicestudio
+#     runtime: image
+#     image:
+#       url: ghcr.io/voicestudio-labs/voicestudio:stable
+#     plan: 4c-8g
+#     envVars:
+#       - key: OMNIVOICE_API_KEY
+#         sync: false
+#       - key: OMNIVOICE_ANALYTICS_DISABLED
+#         value: "1"
+#     disk:
+#       name: voicestudio-data
+#       mountPath: /app/omnivoice_data
+#       sizeGB: 10
+#
+#   # --- Worker de traduction (LiveKit) ---------------------------------------
+#   # Se connecte a LiveKit et recoit chaque nouvelle salle ; demande l'ordre de mission
+#   # au backend (`RELAY_URL`), puis synthetise la traduction via VoiceStudio.
+#   - type: worker
+#     name: allo-agent
+#     runtime: docker
+#     rootDir: agent
+#     dockerfilePath: ./Dockerfile
+#     plan: 1c-2g
+#     envVars:
+#       - key: LIVEKIT_URL
+#         sync: false
+#       - key: LIVEKIT_API_KEY
+#         sync: false
+#       - key: LIVEKIT_API_SECRET
+#         sync: false
+#       - key: DEEPGRAM_API_KEY
+#         sync: false
+#       - key: GEMINI_API_KEY
+#         sync: false
+#       - key: GEMINI_MODEL
+#         value: gemini-3.1-flash-lite
+#       - key: INTERNAL_API_SECRET
+#         sync: false
+#       - key: VOICESTUDIO_API_KEY
+#         sync: false
+#       # Adresse interne du service VoiceStudio (resolue par Render).
+#       - key: VOICESTUDIO_URL
+#         fromService:
+#           type: pserv
+#           name: allo-voicestudio
+#           property: hostport
+#       # URL publique du backend, pour /internal/calls/by-room/.../mission
+#       - key: RELAY_URL
+#         sync: false

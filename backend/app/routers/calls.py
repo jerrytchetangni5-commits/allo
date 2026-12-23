@@ -48,6 +48,14 @@ def _call_public(row: dict) -> dict:
         "date_fin": row.get("date_fin"),
         "duree": row.get("duree"),
         "created_at": row.get("created_at"),
+        # Décision de traduction figée à la création / transition de l'appel :
+        # l'historique mobile s'en sert pour afficher « Appel traduit ».
+        "translation_requested": row.get("translation_requested"),
+        "translation_enabled": row.get("translation_enabled"),
+        "translation_unavailable_reason": row.get("translation_unavailable_reason"),
+        "caller_language": row.get("caller_language"),
+        "callee_language": row.get("callee_language"),
+        "end_reason": row.get("end_reason"),
     }
 
 

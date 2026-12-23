@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routers import calls, dev_calls, health, internal, messages, voice
+from app.routers import calls, contacts, dev_calls, health, internal, messages, voice
 
 logger = logging.getLogger("allo_backend")
 
@@ -41,6 +41,7 @@ def create_app() -> FastAPI:
     # s'appeler vraiment sans Supabase. Voir app/routers/dev_calls.py.
     app.include_router(dev_calls.router)
     app.include_router(messages.router)
+    app.include_router(contacts.router)
     app.include_router(internal.router)
     return app
 

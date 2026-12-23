@@ -22,6 +22,7 @@ class FakeQuery:
         self._data = data
         self._eq = {}
         self._in = {}
+        self._ilike = {}
 
     def select(self, *args):
         return self
@@ -32,6 +33,10 @@ class FakeQuery:
 
     def in_(self, key, values):
         self._in[key] = {str(v) for v in values}
+        return self
+
+    def ilike(self, key, pattern):
+        self._ilike[key] = str(pattern).strip("%").lower()
         return self
 
     def order(self, *args, **kwargs):
@@ -47,7 +52,8 @@ class FakeQuery:
     def insert(self, payload):
         row = dict(payload)
         if "id" not in row:
-            row["id"] = "00000000-0000-4000-8000-000000000001"
+            existing = self._data.get(self.table, [])
+            row["id"] = f"00000000-0000-4000-8000-{len(existing) + 1:012d}"
         self._data.setdefault(self.table, []).append(row)
         return self
 
@@ -63,10 +69,10 @@ class FakeQuery:
         rows = list(self._data.get(self.table, []))
 
         if getattr(self, "_payload", None) is not None:
-            for row in rows:
-                if self._matches(row):
-                    row.update(self._payload)
-            return FakeResult([r for r in rows if self._matches(r)])
+            matched = [row for row in rows if self._matches(row)]
+            for row in matched:
+                row.update(self._payload)
+            return FakeResult(matched)
 
         if getattr(self, "_delete", False):
             kept = [r for r in rows if not self._matches(r)]
@@ -86,17 +92,32 @@ class FakeQuery:
         for key, values in self._in.items():
             if str(row.get(key)) not in values:
                 return False
+        for key, needle in self._ilike.items():
+            if needle not in str(row.get(key) or "").lower():
+                return False
         return True
 
 
 class FakeStorageBucket:
     def __init__(self):
         self.calls = []
+        self.files = {}
 
     def create_signed_url(self, path, expires_in):
         self.calls.append((path, expires_in))
         url = f"https://signed.local/voice-notes/{path}?exp={expires_in}"
         return {"signedURL": url, "signedUrl": url}
+
+    def upload(self, path, data, options=None):
+        self.calls.append(("upload", path, options))
+        self.files[path] = bytes(data)
+        return {"path": path}
+
+    def download(self, path):
+        self.calls.append(("download", path))
+        if path not in self.files:
+            raise ValueError("objet introuvable")
+        return self.files[path]
 
 
 class FakeStorage:
@@ -569,3 +590,129 @@ def test_room_mission_exige_la_signature_interne(monkeypatch):
     c, _ = make_client({"calls": []})
     r = c.get("/internal/calls/by-room/allo-inconnue/mission")
     assert r.status_code == 401
+
+
+SENDER = "22222222-2222-4222-8222-222222222222"
+RECEIVER = "33333333-3333-4333-8333-333333333333"
+VOICE_ROW_ID = "88888888-8888-4888-8888-888888888888"
+MESSAGE_ROW_ID = "55555555-5555-4555-8555-555555555555"
+
+
+def _voice_job_data(statut="en_attente"):
+    return {
+        "profiles": [
+            {"id": SENDER, "langue": "fr"},
+            {"id": RECEIVER, "langue": "en"},
+        ],
+        "conversation_members": [
+            {"conversation_id": "44444444-4444-4444-8444-444444444444", "user_id": SENDER},
+            {"conversation_id": "44444444-4444-4444-8444-444444444444", "user_id": RECEIVER},
+        ],
+        "messages": [
+            {
+                "id": MESSAGE_ROW_ID,
+                "conversation_id": "44444444-4444-4444-8444-444444444444",
+                "sender_id": SENDER,
+                "langue_originale": "fr",
+                "contenu": "",
+            }
+        ],
+        "voice_messages": [
+            {
+                "id": VOICE_ROW_ID,
+                "message_id": MESSAGE_ROW_ID,
+                "audio_original_url": f"voice-notes/{SENDER}/{MESSAGE_ROW_ID}.m4a",
+                "langue_originale": "fr",
+                "langue_destination": "en",
+                "statut": statut,
+            }
+        ],
+        "voice_profiles": [
+            {
+                "user_id": SENDER,
+                "voicestudio_profile_id": "voice-clone",
+                "consentement": True,
+            }
+        ],
+    }
+
+
+def test_claim_voice_message_reserves_and_returns_job(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, fake = make_client(_voice_job_data())
+    r = c.post("/internal/voice-messages/claim", headers=signed_headers())
+    assert r.status_code == 200
+    job = r.json()["job"]
+    assert job == {
+        "voice_message_id": VOICE_ROW_ID,
+        "message_id": MESSAGE_ROW_ID,
+        "sender_id": SENDER,
+        "source_language": "fr",
+        "target_language": "en",
+        "voice": "voice-clone",
+        "audio_path": f"{SENDER}/{MESSAGE_ROW_ID}.m4a",
+    }
+    assert fake.data["voice_messages"][0]["statut"] == "en_traitement"
+
+    # Plus rien en attente : le worker ne recoit pas deux fois la meme note.
+    r = c.post("/internal/voice-messages/claim", headers=signed_headers())
+    assert r.status_code == 200
+    assert r.json()["job"] is None
+
+
+def test_claim_voice_message_without_pending_returns_null(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, _ = make_client({"voice_messages": []})
+    r = c.post("/internal/voice-messages/claim", headers=signed_headers())
+    assert r.status_code == 200
+    assert r.json()["job"] is None
+
+
+def test_download_voice_message_audio_returns_original_bytes(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, fake = make_client(_voice_job_data())
+    fake.storage.buckets["voice-notes"] = fake.storage.from_("voice-notes")
+    fake.storage.buckets["voice-notes"].files[f"{SENDER}/{MESSAGE_ROW_ID}.m4a"] = b"audio-original"
+    r = c.get(
+        f"/internal/voice-messages/{VOICE_ROW_ID}/audio", headers=signed_headers()
+    )
+    assert r.status_code == 200
+    assert r.content == b"audio-original"
+    assert r.headers["content-type"].startswith("audio/mp4")
+
+
+def test_upload_voice_message_audio_stores_and_updates_path(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, fake = make_client(_voice_job_data("en_traitement"))
+    payload = b"audio-traduit"
+    r = c.post(
+        f"/internal/voice-messages/{VOICE_ROW_ID}/audio",
+        content=payload,
+        headers={**signed_headers(payload), "Content-Type": "audio/mp4"},
+    )
+    assert r.status_code == 200
+    expected_path = f"{SENDER}/{MESSAGE_ROW_ID}.traduit.m4a"
+    assert r.json()["path"] == expected_path
+    assert r.json()["audio_traduit_url"] == f"voice-notes/{expected_path}"
+    assert fake.data["voice_messages"][0]["audio_traduit_url"] == f"voice-notes/{expected_path}"
+    bucket = fake.storage.buckets["voice-notes"]
+    assert bucket.files[expected_path] == payload
+
+
+def test_upload_voice_message_audio_rejects_empty_body(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, _ = make_client(_voice_job_data("en_traitement"))
+    r = c.post(
+        f"/internal/voice-messages/{VOICE_ROW_ID}/audio",
+        content=b"",
+        headers={**signed_headers(b""), "Content-Type": "audio/mp4"},
+    )
+    assert r.status_code == 400
+
+
+def test_voice_note_internal_routes_require_signature(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, _ = make_client(_voice_job_data())
+    assert c.post("/internal/voice-messages/claim").status_code == 401
+    assert c.get(f"/internal/voice-messages/{VOICE_ROW_ID}/audio").status_code == 401
+    assert c.post(f"/internal/voice-messages/{VOICE_ROW_ID}/audio", content=b"x").status_code == 401
