@@ -70,6 +70,33 @@ enum PipelineStage {
 
 enum CallPhase { idle, ringing, connecting, connected, reconnecting, ended }
 
+/// Une réplique de l'échange : ce qui a été dit, et ce que la traduction en a fait.
+@immutable
+class TranscriptLine {
+  const TranscriptLine({
+    required this.speaker,
+    required this.language,
+    required this.original,
+    required this.translation,
+    this.isMine = false,
+  });
+
+  /// Identité du locuteur dans l'appel.
+  final String speaker;
+
+  /// Langue dans laquelle il a parlé (code : fr, en, es).
+  final String language;
+
+  /// Ce qui a été dit, dans sa langue.
+  final String original;
+
+  /// Ce que l'autre côté a entendu (et lit ici).
+  final String translation;
+
+  /// Vrai si c'est l'utilisateur lui-même qui a parlé.
+  final bool isMine;
+}
+
 /// Photographie immuable de l'état d'un appel.
 @immutable
 class CallSnapshot {
@@ -82,6 +109,7 @@ class CallSnapshot {
     this.speakerOn = false,
     this.targetLanguage = Language.fr,
     this.elapsed = Duration.zero,
+    this.transcript = const <TranscriptLine>[],
   });
 
   final IncomingCall? call;
@@ -92,6 +120,10 @@ class CallSnapshot {
   final bool speakerOn;
   final Language targetLanguage;
   final Duration elapsed;
+
+  /// Les dernières répliques de l'échange, dans l'ordre, texte d'origine et
+  /// traduction. Rien n'est persisté : la liste vit le temps de l'appel.
+  final List<TranscriptLine> transcript;
 
   bool get isLive =>
       phase == CallPhase.connecting ||
@@ -107,6 +139,7 @@ class CallSnapshot {
     bool? speakerOn,
     Language? targetLanguage,
     Duration? elapsed,
+    List<TranscriptLine>? transcript,
   }) {
     return CallSnapshot(
       call: call ?? this.call,
@@ -117,6 +150,17 @@ class CallSnapshot {
       speakerOn: speakerOn ?? this.speakerOn,
       targetLanguage: targetLanguage ?? this.targetLanguage,
       elapsed: elapsed ?? this.elapsed,
+      transcript: transcript ?? this.transcript,
+    );
+  }
+
+  /// Ajoute une réplique (les plus anciennes sortent au-delà de [keep]).
+  CallSnapshot plus(TranscriptLine line, {int keep = 30}) {
+    final lignes = [...transcript, line];
+    return copyWith(
+      transcript: lignes.length > keep
+          ? lignes.sublist(lignes.length - keep)
+          : lignes,
     );
   }
 }

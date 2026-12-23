@@ -7,6 +7,7 @@ import 'package:allo/core/theme/app_theme.dart';
 import 'package:allo/features/active_call/providers/active_call_controller.dart';
 import 'package:allo/features/active_call/widgets/call_controls.dart';
 import 'package:allo/features/active_call/widgets/call_header.dart';
+import 'package:allo/features/active_call/widgets/call_transcript.dart';
 import 'package:allo/shared/widgets/allo_backdrop.dart';
 import 'package:allo/shared/widgets/language_selector.dart';
 import 'package:allo/shared/widgets/live_status_pill.dart';
@@ -80,7 +81,9 @@ class ActiveCallScreen extends ConsumerWidget {
                                 service.isSimulated ? 'Niveaux simulés' : null,
                           ),
                         ),
-                        const SizedBox(height: AlloSpace.lg),
+                        const SizedBox(height: AlloSpace.md),
+                        CallTranscript(lines: snapshot.transcript),
+                        const SizedBox(height: AlloSpace.md),
                         LiveStatusPill(stage: stage),
                         const SizedBox(height: AlloSpace.md),
                         Row(

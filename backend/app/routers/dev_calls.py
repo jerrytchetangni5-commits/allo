@@ -32,7 +32,18 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
+import httpx
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -50,6 +61,8 @@ class DevUser:
     id: str
     nom: str
     cle: str
+    langue: str = "fr"
+    profil: str = ""  # identifiant du profil vocal clone (VoiceStudio)
     en_ligne: bool = False
     sockets: list = field(default_factory=list)
 
@@ -86,28 +99,38 @@ def _python_agent() -> str:
     return sys.executable
 
 
-def _demarrer_agent(salle: str, source: str, cible: str) -> None:
-    """Lance l'agent de traduction sur la salle de l'appel (une salle = un agent)."""
+def _demarrer_agent(salle: str, plans: list[dict]) -> None:
+    """Lance l'agent de traduction sur la salle de l'appel (une salle = un agent).
+
+    `plans` decrit chaque participant : sa langue, la langue de l'autre et le
+    profil vocal clone qui doit prononcer la traduction.
+    """
     if not settings.agent_autostart or salle in _AGENTS:
+        return
+    if not plans:
+        print(f"aucune traduction possible pour {salle} (meme langue des deux cotes)")
         return
     dossier = pathlib.Path(settings.agent_dir) if settings.agent_dir else RACINE_DEPOT / "agent"
     commande = [
         _python_agent(), "-m", "allo_agent", "dev",
         "--room", salle,
-        "--from", source,
-        "--to", cible,
-        "--voice", settings.agent_voice,
+        "--participants", _json.dumps(plans, ensure_ascii=False),
         "--sans-quota",
     ]
     try:
         options = {}
         if os.name == "nt":
             options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # Les journaux de l'agent sont conserves : sans eux, aucune chance de
+        # comprendre pourquoi une phrase n'arrive pas.
+        journal = RACINE_DEPOT / "var" / f"agent-{salle}.log"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        sortie = open(journal, "ab")
         processus = subprocess.Popen(
             commande,
             cwd=str(dossier),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=sortie,
+            stderr=subprocess.STDOUT,
             **options,
         )
         _AGENTS[salle] = processus
@@ -147,6 +170,8 @@ _NOMS = {}
 
 class RegisterIn(BaseModel):
     nom: str = Field(min_length=1, max_length=40)
+    langue: str = "fr"
+    profil: str = ""
 
 
 class CallIn(BaseModel):
@@ -166,7 +191,13 @@ def _charger_comptes() -> None:
         if not chemin.exists():
             return
         for brut in _json.loads(chemin.read_text(encoding="utf-8")):
-            user = DevUser(id=brut["id"], nom=brut["nom"], cle=brut["cle"])
+            user = DevUser(
+                id=brut["id"],
+                nom=brut["nom"],
+                cle=brut["cle"],
+                langue=brut.get("langue", "fr"),
+                profil=brut.get("profil", ""),
+            )
             _USERS[user.id] = user
             _PAR_CLE[user.cle] = user.id
             _NOMS[user.nom.casefold()] = user.id
@@ -179,7 +210,12 @@ def _sauver_comptes() -> None:
         chemin = RACINE_DEPOT / "var" / "dev-comptes.json"
         chemin.parent.mkdir(parents=True, exist_ok=True)
         chemin.write_text(
-            _json.dumps([{"id": u.id, "nom": u.nom, "cle": u.cle} for u in _USERS.values()]),
+            _json.dumps(
+                [
+                    {"id": u.id, "nom": u.nom, "cle": u.cle, "langue": u.langue, "profil": u.profil}
+                    for u in _USERS.values()
+                ]
+            ),
             encoding="utf-8",
         )
     except Exception as exc:  # noqa: BLE001
@@ -198,6 +234,23 @@ def _utilisateur(cle: str) -> DevUser:
     if not identifiant or identifiant not in _USERS:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session inconnue")
     return _USERS[identifiant]
+
+
+def _plans_pour(appelant: DevUser, destinataire: DevUser) -> list[dict]:
+    """Un plan par locuteur : ses mots, dans la langue de l'autre, avec sa voix."""
+    plans = []
+    for locuteur, auditeur in ((appelant, destinataire), (destinataire, appelant)):
+        if locuteur.langue == auditeur.langue:
+            continue
+        plans.append(
+            {
+                "identity": locuteur.id,
+                "language": locuteur.langue,
+                "voice": locuteur.profil or settings.agent_voice,
+                "target_language": auditeur.langue,
+            }
+        )
+    return plans
 
 
 def _acces_livekit(user: DevUser, room: str) -> dict:
@@ -255,12 +308,19 @@ def register(body: RegisterIn) -> dict:
         # Meme nom : on rend la session existante plutot que d'en creer une
         # seconde, pour qu'un redemarrage de l'app retrouve son compte.
         user = _USERS[existant]
+        if body.langue in LANGUAGES:
+            user.langue = body.langue
+        if body.profil.strip():
+            user.profil = body.profil.strip()
+        _sauver_comptes()
         return {"user_id": user.id, "nom": user.nom, "cle": user.cle, "reprise": True}
 
     user = DevUser(
         id=f"u{secrets.token_hex(4)}",
         nom=nom,
         cle=secrets.token_urlsafe(24),
+        langue=body.langue if body.langue in LANGUAGES else "fr",
+        profil=body.profil.strip(),
     )
     _USERS[user.id] = user
     _PAR_CLE[user.cle] = user.id
@@ -306,7 +366,7 @@ async def create_call(body: CallIn, request: Request) -> dict:
     _CALLS[call.id] = call
     # L'agent demarre des la sonnerie : son prechauffage (25 s environ) se fait
     # pendant que le telephone sonne, au lieu de retarder la premiere phrase.
-    _demarrer_agent(call.room, call.langue_source, call.langue_cible)
+    _demarrer_agent(call.room, _plans_pour(user, cible))
     await _pousser(
         cible,
         {
@@ -399,3 +459,54 @@ async def socket(websocket: WebSocket) -> None:
             user.sockets.remove(websocket)
         user.en_ligne = bool(user.sockets)
         await _pousser_presence()
+
+
+@router.post("/voice-profile", status_code=status.HTTP_201_CREATED)
+async def creer_profil_vocal(
+    nom: str = Form(...),
+    texte: str = Form(...),
+    langue: str = Form("fr"),
+    audio: UploadFile = File(...),
+) -> dict:
+    """Cree le profil vocal clone de l'utilisateur aupres du moteur de synthese.
+
+    L'enregistrement d'inscription et sa transcription servent de reference : la
+    voix obtenue est celle qui prononcera les traductions pendant les appels.
+    L'audio n'est pas conserve par le backend, il repart directement au moteur.
+    """
+    if not settings.voicestudio_base_url.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="VOICESTUDIO_BASE_URL non configuré",
+        )
+    contenu = await audio.read()
+    if not contenu:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Audio vide")
+
+    url = f"{settings.voicestudio_base_url.rstrip('/')}/profiles"
+    fichiers = {"ref_audio": ("reference.wav", contenu, "audio/wav")}
+    donnees = {
+        "name": nom.strip() or "Allo",
+        "ref_text": texte.strip(),
+        "language": langue if langue in LANGUAGES else "fr",
+        "kind": "clone",
+    }
+    entetes = {}
+    if settings.voicestudio_api_key.strip():
+        entetes["Authorization"] = f"Bearer {settings.voicestudio_api_key.strip()}"
+    try:
+        async with httpx.AsyncClient(timeout=180) as client:
+            reponse = await client.post(url, data=donnees, files=fichiers, headers=entetes)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"moteur de synthèse injoignable : {exc}",
+        ) from exc
+    if reponse.status_code >= 400:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"moteur de synthèse : {reponse.text[:200]}",
+        )
+
+    profil = reponse.json()
+    return {"profil": profil.get("id", ""), "langue": langue, "nom": donnees["name"]}

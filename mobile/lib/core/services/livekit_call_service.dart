@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
 import 'package:allo/core/models/call_models.dart';
 import 'package:allo/core/models/language.dart';
+import 'package:allo/core/navigation/voice_module_contract.dart';
 import 'package:allo/core/services/audio_service.dart';
 import 'package:allo/core/services/call_service.dart';
 import 'package:allo/core/services/signaling_client.dart';
@@ -248,6 +250,19 @@ class LiveKitCallService implements CallService {
     return CallCredentials(url: acces.url, token: acces.jeton, roomName: acces.salle);
   }
 
+  /// Appel demande par le module social : meme chemin que [startCall].
+  @override
+  Future<void> placeCall(CallRequest request) => startCall(
+        CallParty(
+          id: request.contactId,
+          name: request.contactName,
+          subtitle: request.contactSubtitle,
+          language: request.contactLanguage,
+        ),
+        withTranslation: true,
+        target: request.myLanguage,
+      );
+
   /// Appel sortant : demande la salle au service d'appel, previent
   /// l'interlocuteur (son telephone sonne), puis rejoint la salle.
   @override
@@ -310,34 +325,74 @@ class LiveKitCallService implements CallService {
       ..on<lk.TrackSubscribedEvent>(_onTrackSubscribed)
       ..on<lk.TrackUnsubscribedEvent>(_onTrackUnsubscribed)
       ..on<lk.ParticipantDisconnectedEvent>((_) => unawaited(_applyRouting()))
-      ..on<lk.ActiveSpeakersChangedEvent>((_) => _refreshStage());
+      ..on<lk.ActiveSpeakersChangedEvent>((_) => _refreshStage())
+      ..on<lk.DataReceivedEvent>(_onDataReceived);
   }
 
   void _onTrackSubscribed(lk.TrackSubscribedEvent event) {
     final track = event.track;
     if (track is! lk.RemoteAudioTrack) return;
 
-    final name = event.publication.name.toLowerCase();
-    final identity = event.participant.identity.toLowerCase();
-    final translated =
-        name.contains('translated') || identity.contains('translator');
+    final nom = event.publication.name.toLowerCase();
+    final identite = event.participant.identity.toLowerCase();
+    final moi = (_room?.localParticipant?.identity ?? '').toLowerCase();
+    final deLAgent = identite.contains('translator');
+
+    // L'agent publie une piste par locuteur : « traduit-<identité> » porte les
+    // mots de ce locuteur dans ma langue, avec sa voix. La mienne est donc
+    // celle qui porte l'identité de l'AUTRE participant. La voix d'origine
+    // n'est jamais écoutée : on entend directement la traduction.
+    final maPisteTraduite = deLAgent &&
+        (nom == 'translated' || (nom.startsWith('traduit') && !nom.endsWith('-$moi')));
 
     debugPrint(
       'Allo : piste audio reçue de ${event.participant.identity} '
-      '(${event.publication.name}) — ${translated ? 'traduite' : 'origine'}',
+      '(${event.publication.name}) — '
+      '${maPisteTraduite ? 'traduite, pour moi' : 'ignorée (voix d’origine)'}',
     );
 
-    if (translated) {
+    if (maPisteTraduite) {
       _translatedPublication = event.publication;
       _translator = event.participant;
-    } else {
+    } else if (!deLAgent) {
       _originalPublication = event.publication;
       _originalSpeaker = event.participant;
+    } else {
+      // Piste traduite destinée à l'autre participant : on ne l'écoute pas.
+      unawaited(event.publication.unsubscribe());
+      return;
     }
     // Les pistes audio distantes sont rendues automatiquement par le SDK :
     // il suffit de choisir celles qu'on garde (voir _applyRouting).
     unawaited(_applyRouting());
     _refreshStage();
+  }
+
+  /// Transcription en direct : l'agent envoie, pour chaque réplique, le texte
+  /// d'origine et sa traduction. Affichage seulement, rien n'est conservé.
+  void _onDataReceived(lk.DataReceivedEvent event) {
+    if (event.topic != null && event.topic != 'allo-transcript') return;
+    try {
+      final brut = utf8.decode(event.data);
+      final charge = jsonDecode(brut) as Map<String, dynamic>;
+      if (charge['type'] != 'transcript') return;
+      final original = (charge['original'] as String? ?? '').trim();
+      final traduction = (charge['traduction'] as String? ?? '').trim();
+      if (original.isEmpty && traduction.isEmpty) return;
+      final locuteur = charge['de'] as String? ?? event.participantIdentity;
+      final moi = _room?.localParticipant?.identity ?? '';
+      _emit(_state.plus(
+        TranscriptLine(
+          speaker: locuteur,
+          language: charge['langue'] as String? ?? '',
+          original: original,
+          translation: traduction,
+          isMine: locuteur == moi,
+        ),
+      ));
+    } catch (error) {
+      debugPrint('Allo : transcription illisible ($error).');
+    }
   }
 
   void _onTrackUnsubscribed(lk.TrackUnsubscribedEvent event) {

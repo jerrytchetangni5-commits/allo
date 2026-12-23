@@ -1,56 +1,83 @@
-/// Réglages de compilation d'Allo, tous passés par `--dart-define`.
-/// Aucun secret n'a sa place ici.
+/// Réglages de compilation d'Allo, tous passés par `--dart-define`
+/// (ou `--dart-define-from-file=.env`). Aucun secret n'a sa place ici.
 abstract final class AlloConfig {
+  // --- Voix & Appels (Membre 5) -------------------------------------------
+
   /// `--dart-define=ALLO_FIREBASE=true` : active Firebase Cloud Messaging réel.
   /// Nécessite google-services.json (Android) et GoogleService-Info.plist (iOS).
   static const bool useFirebase = bool.fromEnvironment('ALLO_FIREBASE');
 
   /// `--dart-define=ALLO_MIC=denied` : simule un refus de permission micro
-  /// dans le mode démonstration (défaut : `granted`).
+  /// dans le parcours vocal de démonstration (défaut : `granted`).
   static const String demoMicPermission =
       String.fromEnvironment('ALLO_MIC', defaultValue: 'granted');
 
-  /// `--dart-define=ALLO_SKIP_ONBOARDING=true` : démarre sur l'accueil avec
-  /// un profil vocal simulé déjà prêt.
+  /// `--dart-define=ALLO_SKIP_ONBOARDING=true` : les nouveaux comptes de
+  /// démonstration n'ont pas à passer par l'onboarding vocal.
   static const bool skipOnboarding =
       bool.fromEnvironment('ALLO_SKIP_ONBOARDING');
 
-  /// Durée minimale d'enregistrement avant de pouvoir terminer.
-  /// `--dart-define=ALLO_MIN_RECORD_SECONDS=5` pour accélérer les essais.
+  /// Durée minimale d'enregistrement du profil vocal avant de pouvoir terminer.
   static const int minRecordingSeconds =
       int.fromEnvironment('ALLO_MIN_RECORD_SECONDS', defaultValue: 12);
 
-  /// `--dart-define=ALLO_MOCK_AUDIO=true` : revient aux niveaux et à l'aperçu
-  /// simulés (utile sur un appareil sans micro). Par défaut, micro et lecture
-  /// réels : c'est le comportement attendu de l'application.
-  static const bool mockAudio = bool.fromEnvironment('ALLO_MOCK_AUDIO');
+  // --- Social & Chat (Membre 4) -------------------------------------------
 
-  /// Appel réel : URL du serveur LiveKit, jeton de salle et nom de la salle.
-  ///
-  /// Le jeton est à durée limitée et se fabrique côté serveur ; en
-  /// développement il vient de `scripts/dev-tokens.py`. Rien de tout cela ne
-  /// doit être livré dans une version publique : sans ces valeurs, l'app reste
-  /// en mode démonstration.
-  static const String livekitUrl =
-      String.fromEnvironment('ALLO_LIVEKIT_URL');
-  static const String livekitToken =
-      String.fromEnvironment('ALLO_LIVEKIT_TOKEN');
-  static const String livekitRoom = String.fromEnvironment('ALLO_ROOM');
+  /// URL du projet Supabase. Vide : mode démonstration.
+  static const String supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 
-  /// Service d'appel du reseau (backend FastAPI) : signalisation, liste des
-  /// correspondants en ligne, acces LiveKit. Vide = pas d'appel reseau.
-  ///
-  /// `--dart-define=ALLO_API_URL=http://192.168.1.20:8000` en developpement.
+  /// Clé « anon » (publique par conception, protégée par les règles RLS).
+  static const String supabaseAnonKey =
+      String.fromEnvironment('SUPABASE_ANON_KEY');
+
+  /// URL du relais FastAPI, sans « / » final. Nécessaire aux notes vocales
+  /// et à la suppression du profil vocal.
+  static const String apiBaseUrl = String.fromEnvironment('ALLO_API_BASE_URL');
+
+  /// `--dart-define=ALLO_FORCE_DEMO=true` : démonstration même si Supabase est configuré.
+  static const bool forceDemo = bool.fromEnvironment('ALLO_FORCE_DEMO');
+
+  /// Mode démonstration : données fictives, aucun accès réseau.
+  static bool get isDemo =>
+      forceDemo || supabaseUrl.isEmpty || supabaseAnonKey.isEmpty;
+
+  /// Le relais FastAPI est-il configuré ?
+  static bool get hasRelayApi => apiBaseUrl.isNotEmpty;
+
+
+  // --- Appels reels (signalisation + LiveKit) ------------------------------
+
+  /// Service d'appel du reseau (backend FastAPI) : signalisation, presence,
+  /// acces LiveKit. Vide = pas d'appel reel.
   static const String apiUrl = String.fromEnvironment('ALLO_API_URL');
 
-  /// Vrai si l'application peut appeler d'autres appareils (service d'appel).
+  /// Vrai si l'application peut appeler d'autres appareils.
   static bool get networkCalls => apiUrl.trim().isNotEmpty;
 
-  /// Interlocuteur affiché pour l'appel de test.
+  /// Appel avec un acces LiveKit fixe (essai local sans backend).
+  static const String livekitUrl = String.fromEnvironment('ALLO_LIVEKIT_URL');
+  static const String livekitToken =
+      String.fromEnvironment('ALLO_LIVEKIT_TOKEN');
+  static const String livekitRoom = String.fromEnvironment('ALLO_LIVEKIT_ROOM');
+
+  /// Vrai si un jeton fixe est fourni a la compilation.
+  static bool get realCalls =>
+      livekitUrl.trim().isNotEmpty && livekitToken.trim().isNotEmpty;
+
+  /// Interlocuteur affiche pour l'appel de test.
   static const String testPeerName =
       String.fromEnvironment('ALLO_PEER_NAME', defaultValue: 'Mateo Alvarez');
 
-  /// Vrai si un vrai appel est possible (serveur + jeton fournis).
-  static bool get realCalls =>
-      livekitUrl.trim().isNotEmpty && livekitToken.trim().isNotEmpty;
+  /// Longueur minimale du mot de passe côté application. À aligner sur la
+  /// configuration Supabase Auth.
+  static const int minPasswordLength = 8;
+
+  /// Durée maximale d'une note vocale (arrêt et envoi automatiques).
+  static const int maxVoiceNoteSeconds = 180;
+
+  /// En dessous de cette durée, l'enregistrement est jeté (appui involontaire).
+  static const int minVoiceNoteMilliseconds = 800;
+
+  /// Durée de validité des URL signées des fichiers audio privés.
+  static const int signedUrlSeconds = 1800;
 }

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 import wave
@@ -22,7 +23,7 @@ from .pipeline.transcribe import DeepgramTranscriber
 from .pipeline.translate import GeminiTranslator
 from .pipeline.voice_note import VoiceNoteError, VoiceNoteTranslator
 from .pipeline.voice_stream import VoiceStreamClient
-from .pipeline.worker import TranslationWorker, WorkerConfig
+from .pipeline.worker import ParticipantPlan, TranslationWorker, WorkerConfig
 from .settings import settings
 
 logger = logging.getLogger("allo_agent")
@@ -94,8 +95,23 @@ def _analyseur() -> argparse.ArgumentParser:
     dev = sous_analyseurs.add_parser("dev", help="lance le worker d'appel (LiveKit)")
     dev.add_argument("--room", required=True, help="nom de la salle LiveKit")
     dev.add_argument("--from", dest="source", default="fr", help="langue parlee")
-    dev.add_argument("--to", dest="target", required=True, help="langue traduite")
-    dev.add_argument("--voice", required=True, help="profil vocal ou timbre du catalogue")
+    dev.add_argument("--to", dest="target", default="", help="langue traduite")
+    dev.add_argument("--voice", default="", help="profil vocal ou timbre du catalogue")
+    dev.add_argument(
+        "--participants",
+        default="",
+        help=(
+            "JSON des participants : "
+            '[{"identity": "u1", "language": "fr", "voice": "<profil>", '
+            '"target_language": "en"}]. Remplace --from/--to/--voice : chaque '
+            "locuteur est traduit vers la langue de l'autre, avec sa voix clonee."
+        ),
+    )
+    dev.add_argument(
+        "--participants-file",
+        default="",
+        help="fichier JSON des participants (evite une ligne de commande geante)",
+    )
     dev.add_argument("--identity", default="allo-translator", help="nom du participant")
     dev.add_argument(
         "--call-id", default=None, help="identifiant d'appel cote backend (sinon la salle)"
@@ -182,6 +198,25 @@ async def _dev(args: argparse.Namespace) -> int:
         print("cles manquantes : " + ", ".join(manquantes))
         return 1
 
+    brut = args.participants
+    if not brut and args.participants_file:
+        with open(args.participants_file, encoding="utf-8") as fichier:
+            brut = fichier.read()
+    plans: tuple[ParticipantPlan, ...] = ()
+    if brut.strip():
+        plans = tuple(
+            ParticipantPlan(
+                identity=str(item["identity"]),
+                language=str(item["language"]),
+                voice=str(item["voice"]),
+                target_language=str(item["target_language"]),
+            )
+            for item in json.loads(brut)
+        )
+    elif not args.target or not args.voice:
+        print("indiquer --to et --voice, ou --participants")
+        return 2
+
     config = WorkerConfig(
         livekit_url=settings.livekit_url,
         livekit_api_key=settings.livekit_api_key,
@@ -191,6 +226,7 @@ async def _dev(args: argparse.Namespace) -> int:
         target_language=args.target,
         voice=args.voice,
         identity=args.identity,
+        participants=plans,
     )
 
     # Sans backend de quota, il faut le demander explicitement : voir --sans-quota.

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -118,10 +119,68 @@ class SignalingClient {
     }
   }
 
+  /// Cree le profil vocal clone a partir de l'enregistrement d'inscription.
+  ///
+  /// Le moteur de synthese garde la voix, le backend ne recoit que l'audio de
+  /// reference et sa transcription ; rien n'est conserve de notre cote.
+  Future<String> createVoiceProfile({
+    required String nom,
+    required String texte,
+    required String langue,
+    required String cheminAudio,
+  }) async {
+    final octets = await File(cheminAudio).readAsBytes();
+    if (octets.isEmpty) {
+      throw StateError('Enregistrement vide : aucun profil vocal possible.');
+    }
+    final fin_de_ligne = String.fromCharCodes(const [13, 10]); // CRLF
+    final frontiere = '----allo${DateTime.now().microsecondsSinceEpoch}';
+    final corps = BytesBuilder();
+    void champ(String cle, String valeur) {
+      corps.add(utf8.encode(
+        '--$frontiere$fin_de_ligne'
+        'Content-Disposition: form-data; name="$cle"$fin_de_ligne$fin_de_ligne'
+        '$valeur$fin_de_ligne',
+      ));
+    }
+
+    champ('nom', nom);
+    champ('texte', texte);
+    champ('langue', langue);
+    corps.add(utf8.encode(
+      '--$frontiere$fin_de_ligne'
+      'Content-Disposition: form-data; name="audio"; filename="voix.wav"'
+      '${fin_de_ligne}Content-Type: audio/wav$fin_de_ligne$fin_de_ligne',
+    ));
+    corps.add(octets);
+    corps.add(utf8.encode('$fin_de_ligne--$frontiere--$fin_de_ligne'));
+
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final requete = await client.postUrl(_uri('/dev/voice-profile'));
+      requete.headers
+          .set('Content-Type', 'multipart/form-data; boundary=$frontiere');
+      requete.add(corps.takeBytes());
+      final reponse = await requete.close().timeout(const Duration(minutes: 3));
+      final texteReponse = await reponse.transform(utf8.decoder).join();
+      if (reponse.statusCode >= 400) {
+        throw StateError('Profil vocal refuse : $texteReponse');
+      }
+      final donnees = jsonDecode(texteReponse) as Map<String, dynamic>;
+      return donnees['profil'] as String? ?? '';
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   /// Cree (ou retrouve) la session du nom saisi, puis ouvre la file
   /// d'evenements pour pouvoir sonner quand on vous appelle.
-  Future<CallSession> connect(String nom) async {
-    final donnees = await _post('/dev/register', {'nom': nom});
+  Future<CallSession> connect(String nom, {String? langue, String? profil}) async {
+    final donnees = await _post('/dev/register', {
+      'nom': nom,
+      if (langue != null) 'langue': langue,
+      if (profil != null && profil.isNotEmpty) 'profil': profil,
+    });
     _session = CallSession(
       id: donnees['user_id'] as String,
       nom: donnees['nom'] as String,

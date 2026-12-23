@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:allo/core/router/app_router.dart';
 import 'package:allo/core/router/call_coordinator.dart';
 import 'package:allo/core/theme/app_theme.dart';
+import 'package:allo/data/demo/demo_call_log_recorder.dart';
 
 class AlloApp extends ConsumerWidget {
   const AlloApp({super.key});
@@ -15,6 +16,8 @@ class AlloApp extends ConsumerWidget {
     final router = ref.watch(routerProvider);
     // Maintient le coordinateur en vie : notifications → appel → navigation.
     ref.watch(callCoordinatorProvider);
+    // Démonstration : alimente le journal d'appels fictif (sans effet en réel).
+    ref.watch(demoCallLogRecorderProvider);
 
     return MaterialApp.router(
       title: 'Allo',

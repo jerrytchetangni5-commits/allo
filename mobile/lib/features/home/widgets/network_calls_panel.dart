@@ -1,20 +1,18 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:allo/core/models/call_models.dart';
 import 'package:allo/core/models/language.dart';
 import 'package:allo/core/providers.dart';
+import 'package:allo/core/services/call_identity_store.dart';
 import 'package:allo/core/services/signaling_client.dart';
 import 'package:allo/core/theme/app_theme.dart';
 import 'package:allo/core/utils/haptics.dart';
 import 'package:allo/shared/animations/pressable.dart';
 import 'package:allo/shared/widgets/allo_button.dart';
 import 'package:allo/shared/widgets/allo_icon.dart';
+import 'package:allo/shared/widgets/language_selector.dart';
 
 /// Appels réels : on se connecte sous un nom, on voit qui est en ligne, on
 /// appelle. La sonnerie, la réponse et le refus passent par la signalisation ;
@@ -28,6 +26,8 @@ class NetworkCallsPanel extends ConsumerStatefulWidget {
 
 class _NetworkCallsPanelState extends ConsumerState<NetworkCallsPanel> {
   final TextEditingController _nom = TextEditingController(text: 'Moi');
+  Language _langue = Language.fr;
+  String _profilVocal = '';
   StreamSubscription<SignalingEvent>? _abonnement;
   List<Peer> _pairs = const [];
   bool _enCours = false;
@@ -44,32 +44,18 @@ class _NetworkCallsPanelState extends ConsumerState<NetworkCallsPanel> {
     unawaited(_reprendreSession());
   }
 
-  Future<File> _fichierSession() async {
-    final dossier = await getApplicationSupportDirectory();
-    return File('${dossier.path}/allo_session.json');
-  }
+  CallIdentityStore get _magasin => ref.read(callIdentityStoreProvider);
 
   Future<void> _reprendreSession() async {
-    try {
-      final fichier = await _fichierSession();
-      if (!await fichier.exists()) return;
-      final donnees = jsonDecode(await fichier.readAsString()) as Map<String, dynamic>;
-      final nom = (donnees['nom'] as String?)?.trim() ?? '';
-      if (nom.isEmpty || !mounted) return;
-      _nom.text = nom;
-      await _connecter();
-    } catch (error) {
-      debugPrint('Allo : session précédente illisible ($error).');
-    }
-  }
-
-  Future<void> _memoriserSession(String nom) async {
-    try {
-      final fichier = await _fichierSession();
-      await fichier.writeAsString(jsonEncode({'nom': nom}), flush: true);
-    } catch (error) {
-      debugPrint('Allo : nom non mémorisé ($error).');
-    }
+    final identite = await _magasin.read();
+    if (!mounted) return;
+    setState(() {
+      _nom.text = identite.nom.isEmpty ? _nom.text : identite.nom;
+      _langue = Language.fromCode(identite.langue) ?? Language.fr;
+      _profilVocal = identite.profil;
+    });
+    // Nom déjà connu : on se reconnecte sans rien demander.
+    if (identite.nom.isNotEmpty) await _connecter();
   }
 
   @override
@@ -88,11 +74,15 @@ class _NetworkCallsPanelState extends ConsumerState<NetworkCallsPanel> {
       _statut = null;
     });
     try {
-      final session = await signal.connect(_nom.text.trim());
+      final session = await signal.connect(
+        _nom.text.trim(),
+        langue: _langue.code,
+        profil: _profilVocal,
+      );
+      await _magasin.merge(nom: session.nom, langue: _langue.code);
       await _abonnement?.cancel();
       _abonnement = signal.events.listen(_surEvenement);
       await _rafraichir();
-      unawaited(_memoriserSession(session.nom));
       if (!mounted) return;
       setState(() => _statut = 'En ligne : ${session.nom}');
     } catch (error) {
@@ -199,7 +189,26 @@ class _NetworkCallsPanelState extends ConsumerState<NetworkCallsPanel> {
           style: AlloText.body.copyWith(color: AlloColors.stone),
         ),
         const SizedBox(height: AlloSpace.md),
-        if (!connected)
+        if (!connected) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Je parle',
+                  style: AlloText.label.copyWith(color: AlloColors.stone),
+                ),
+              ),
+              LanguageSelector(
+                selected: _langue,
+                onChanged: (langue) async {
+                  setState(() => _langue = langue);
+                  await _magasin.merge(langue: langue.code);
+                },
+                semanticLabel: 'Ma langue',
+              ),
+            ],
+          ),
+          const SizedBox(height: AlloSpace.sm),
           Row(
             children: [
               Expanded(
@@ -218,8 +227,20 @@ class _NetworkCallsPanelState extends ConsumerState<NetworkCallsPanel> {
                 onPressed: _connecter,
               ),
             ],
-          )
-        else ...[
+          ),
+          const SizedBox(height: AlloSpace.xs),
+          Text(
+            _profilVocal.isEmpty
+                ? 'Aucune voix clonée : vos traductions seront lues par un timbre '
+                    'du catalogue. Enregistrez votre voix dans l’inscription pour '
+                    'entendre la vôtre.'
+                : 'Votre voix clonée est prête : vos traductions seront dites '
+                    'avec elle.',
+            style: AlloText.caption.copyWith(
+              color: _profilVocal.isEmpty ? AlloColors.mist : AlloColors.verdigris,
+            ),
+          ),
+        ] else ...[
           Row(
             children: [
               const AlloIcon(AlloGlyph.check, size: 18, color: AlloColors.verdigris),

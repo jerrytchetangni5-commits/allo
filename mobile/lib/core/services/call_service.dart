@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:allo/core/models/call_models.dart';
 import 'package:allo/core/models/language.dart';
+import 'package:allo/core/navigation/voice_module_contract.dart';
 import 'package:allo/core/services/audio_service.dart';
 import 'package:allo/core/utils/elapsed_clock.dart';
 
@@ -29,6 +30,9 @@ abstract class CallService {
 
   Future<void> acceptCall(IncomingCall call, {required bool withTranslation});
   Future<void> declineCall(IncomingCall call);
+
+  /// Appel sortant demande par le module social (contacts, conversation).
+  Future<void> placeCall(CallRequest request);
 
   /// Appel sortant vers un correspondant (necessite un service d'appel).
   Future<void> startCall(
@@ -238,6 +242,18 @@ class MockCallService implements CallService {
   @override
   /// Appel sortant simule : on fabrique l'appel entrant puis on le deroule,
   /// pour que l'interface suive exactement le meme chemin.
+  @override
+  Future<void> placeCall(CallRequest request) => startCall(
+        CallParty(
+          id: request.contactId,
+          name: request.contactName,
+          subtitle: request.contactSubtitle,
+          language: request.contactLanguage,
+        ),
+        withTranslation: true,
+        target: request.myLanguage,
+      );
+
   @override
   Future<void> startCall(
     CallParty peer, {

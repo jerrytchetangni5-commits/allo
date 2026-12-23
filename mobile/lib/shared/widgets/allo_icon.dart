@@ -20,6 +20,28 @@ enum AlloGlyph {
   back,
   lines,
   voice,
+  chat,
+  people,
+  clock,
+  settings,
+  search,
+  plus,
+  send,
+  phone,
+  callIn,
+  callOut,
+  callMissed,
+  eye,
+  eyeOff,
+  checkDouble,
+  alert,
+  chevronRight,
+  chevronDown,
+  close,
+  lock,
+  trash,
+  logout,
+  user,
 }
 
 /// Icône décorative : exclue de l'arbre de sémantique. Le contrôle qui la
@@ -182,7 +204,224 @@ class _GlyphPainter extends CustomPainter {
         canvas.drawLine(const Offset(12, 4), const Offset(12, 20), stroke);
         canvas.drawLine(const Offset(15.5, 8), const Offset(15.5, 16), stroke);
         canvas.drawLine(const Offset(19, 10.5), const Offset(19, 13.5), stroke);
+      case AlloGlyph.chat:
+        canvas.drawPath(
+          Path()
+            ..addRRect(RRect.fromLTRBR(4, 4, 20, 16, const Radius.circular(3)))
+            ..moveTo(9, 16)
+            ..lineTo(9, 20)
+            ..lineTo(13.5, 16),
+          stroke,
+        );
+      case AlloGlyph.people:
+        canvas.drawCircle(const Offset(9, 8), 3, stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(3.5, 19)
+            ..arcToPoint(const Offset(14.5, 19),
+                radius: const Radius.circular(5.5)),
+          stroke,
+        );
+        canvas.drawCircle(const Offset(17, 9), 2.5, stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(16.2, 14.1)
+            ..quadraticBezierTo(20.5, 14.5, 21, 19),
+          stroke,
+        );
+      case AlloGlyph.clock:
+        canvas.drawCircle(const Offset(12, 12), 8, stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(12, 7)
+            ..lineTo(12, 12)
+            ..lineTo(15.5, 14),
+          stroke,
+        );
+      case AlloGlyph.settings:
+        canvas.drawLine(const Offset(4, 7), const Offset(7, 7), stroke);
+        canvas.drawLine(const Offset(11, 7), const Offset(20, 7), stroke);
+        canvas.drawCircle(const Offset(9, 7), 2, stroke);
+        canvas.drawLine(const Offset(4, 12), const Offset(13, 12), stroke);
+        canvas.drawLine(const Offset(17, 12), const Offset(20, 12), stroke);
+        canvas.drawCircle(const Offset(15, 12), 2, stroke);
+        canvas.drawLine(const Offset(4, 17), const Offset(6, 17), stroke);
+        canvas.drawLine(const Offset(10, 17), const Offset(20, 17), stroke);
+        canvas.drawCircle(const Offset(8, 17), 2, stroke);
+      case AlloGlyph.search:
+        canvas.drawCircle(const Offset(11, 11), 6, stroke);
+        canvas.drawLine(const Offset(15.5, 15.5), const Offset(20, 20), stroke);
+      case AlloGlyph.plus:
+        canvas.drawLine(const Offset(12, 5), const Offset(12, 19), stroke);
+        canvas.drawLine(const Offset(5, 12), const Offset(19, 12), stroke);
+      case AlloGlyph.send:
+        canvas.drawLine(const Offset(12, 19), const Offset(12, 6), stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(6.5, 11.5)
+            ..lineTo(12, 6)
+            ..lineTo(17.5, 11.5),
+          stroke,
+        );
+      case AlloGlyph.phone:
+        canvas.drawPath(
+          Path()
+            ..moveTo(6.5, 4)
+            ..lineTo(9.5, 4)
+            ..lineTo(11, 8.5)
+            ..lineTo(9, 10)
+            ..cubicTo(10, 12.5, 11.5, 14, 14, 15)
+            ..lineTo(15.5, 13)
+            ..lineTo(20, 14.5)
+            ..lineTo(20, 17.5)
+            ..cubicTo(20, 19, 19, 20, 17.5, 20)
+            ..cubicTo(10, 19.5, 4.5, 14, 4, 6.5)
+            ..cubicTo(4, 5.2, 5, 4, 6.5, 4)
+            ..close(),
+          stroke,
+        );
+      case AlloGlyph.callOut:
+        canvas.drawLine(const Offset(6, 18), const Offset(18, 6), stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(10, 6)
+            ..lineTo(18, 6)
+            ..lineTo(18, 14),
+          stroke,
+        );
+      case AlloGlyph.callIn:
+        canvas.drawLine(const Offset(18, 6), const Offset(6, 18), stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(6, 10)
+            ..lineTo(6, 18)
+            ..lineTo(14, 18),
+          stroke,
+        );
+      case AlloGlyph.callMissed:
+        canvas.drawLine(const Offset(13, 11), const Offset(5, 19), stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(5, 13)
+            ..lineTo(5, 19)
+            ..lineTo(11, 19),
+          stroke,
+        );
+        canvas.drawLine(const Offset(15, 4), const Offset(20, 9), stroke);
+        canvas.drawLine(const Offset(20, 4), const Offset(15, 9), stroke);
+      case AlloGlyph.eye:
+        _eye(canvas, stroke);
+      case AlloGlyph.eyeOff:
+        _eye(canvas, stroke);
+        canvas.drawLine(const Offset(4, 4), const Offset(20, 20), stroke);
+      case AlloGlyph.checkDouble:
+        canvas.drawPath(
+          Path()
+            ..moveTo(2, 12.5)
+            ..lineTo(6.5, 17)
+            ..lineTo(14.5, 8)
+            ..moveTo(9.5, 16.2)
+            ..lineTo(10.5, 17)
+            ..lineTo(20, 7),
+          stroke,
+        );
+      case AlloGlyph.alert:
+        canvas.drawPath(
+          Path()
+            ..moveTo(12, 4)
+            ..lineTo(21, 19)
+            ..lineTo(3, 19)
+            ..close(),
+          stroke,
+        );
+        canvas.drawLine(const Offset(12, 10), const Offset(12, 14), stroke);
+        canvas.drawLine(const Offset(12, 16.6), const Offset(12, 16.7), stroke);
+      case AlloGlyph.chevronRight:
+        canvas.drawPath(
+          Path()
+            ..moveTo(9, 5)
+            ..lineTo(16, 12)
+            ..lineTo(9, 19),
+          stroke,
+        );
+      case AlloGlyph.chevronDown:
+        canvas.drawPath(
+          Path()
+            ..moveTo(5, 9)
+            ..lineTo(12, 16)
+            ..lineTo(19, 9),
+          stroke,
+        );
+      case AlloGlyph.close:
+        canvas.drawLine(const Offset(6, 6), const Offset(18, 18), stroke);
+        canvas.drawLine(const Offset(18, 6), const Offset(6, 18), stroke);
+      case AlloGlyph.lock:
+        canvas.drawRRect(
+          RRect.fromLTRBR(5, 11, 19, 20, const Radius.circular(2)),
+          stroke,
+        );
+        canvas.drawPath(
+          Path()
+            ..moveTo(8, 11)
+            ..lineTo(8, 8)
+            ..arcToPoint(const Offset(16, 8),
+                radius: const Radius.circular(4))
+            ..lineTo(16, 11),
+          stroke,
+        );
+      case AlloGlyph.trash:
+        canvas.drawLine(const Offset(4, 7), const Offset(20, 7), stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(9, 7)
+            ..lineTo(9, 4)
+            ..lineTo(15, 4)
+            ..lineTo(15, 7)
+            ..moveTo(6, 7)
+            ..lineTo(7, 20)
+            ..lineTo(17, 20)
+            ..lineTo(18, 7),
+          stroke,
+        );
+      case AlloGlyph.logout:
+        canvas.drawPath(
+          Path()
+            ..moveTo(10, 4)
+            ..lineTo(5, 4)
+            ..lineTo(5, 20)
+            ..lineTo(10, 20),
+          stroke,
+        );
+        canvas.drawLine(const Offset(9, 12), const Offset(20, 12), stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(16, 8)
+            ..lineTo(20, 12)
+            ..lineTo(16, 16),
+          stroke,
+        );
+      case AlloGlyph.user:
+        canvas.drawCircle(const Offset(12, 8), 4, stroke);
+        canvas.drawPath(
+          Path()
+            ..moveTo(4, 20)
+            ..arcToPoint(const Offset(20, 20),
+                radius: const Radius.circular(8)),
+          stroke,
+        );
     }
+  }
+
+  void _eye(Canvas canvas, Paint stroke) {
+    canvas.drawPath(
+      Path()
+        ..moveTo(2.5, 12)
+        ..quadraticBezierTo(12, 3.5, 21.5, 12)
+        ..quadraticBezierTo(12, 20.5, 2.5, 12)
+        ..close(),
+      stroke,
+    );
+    canvas.drawCircle(const Offset(12, 12), 3, stroke);
   }
 
   void _mic(Canvas canvas, Paint stroke) {

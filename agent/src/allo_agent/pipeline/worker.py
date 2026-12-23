@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -44,6 +45,21 @@ _PUBLISH_SAMPLE_RATE = 24_000
 
 
 @dataclass(frozen=True, slots=True)
+class ParticipantPlan:
+    """Ce que l'agent doit faire des mots d'un participant.
+
+    `language` est la langue qu'il parle, `target_language` celle de l'autre
+    participant, et `voice` le profil vocal clone qui doit prononcer la
+    traduction : chacun reste reconnaissable dans son propre timbre.
+    """
+
+    identity: str
+    language: str
+    voice: str
+    target_language: str
+
+
+@dataclass(frozen=True, slots=True)
 class WorkerConfig:
     """Parametres d'une mission de traduction.
 
@@ -65,6 +81,7 @@ class WorkerConfig:
     voice: str
     identity: str = "allo-translator"
     input_sample_rate: int = 16_000
+    participants: tuple[ParticipantPlan, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.livekit_url.strip():
@@ -73,10 +90,17 @@ class WorkerConfig:
             raise ValueError("identifiants LiveKit manquants")
         if not self.room_name.strip():
             raise ValueError("nom de salle manquant")
-        if self.source_language == self.target_language:
-            raise ValueError("langues identiques : rien a traduire")
-        if not self.voice.strip():
-            raise ValueError("profil vocal manquant")
+        if self.participants:
+            for plan in self.participants:
+                if not plan.identity.strip() or not plan.voice.strip():
+                    raise ValueError("plan de participant incomplet")
+                if plan.language == plan.target_language:
+                    raise ValueError(f"langues identiques pour {plan.identity}")
+        else:
+            if self.source_language == self.target_language:
+                raise ValueError("langues identiques : rien a traduire")
+            if not self.voice.strip():
+                raise ValueError("profil vocal manquant")
         if self.input_sample_rate <= 0:
             raise ValueError("input_sample_rate doit etre strictement positif")
 
@@ -87,6 +111,9 @@ class WorkerConfig:
             room=self.room_name,
             can_publish=True,
             can_subscribe=True,
+            # Sans cette permission, le serveur jette en silence les messages de
+            # transcription : l'appel fonctionne, mais rien ne s'affiche.
+            can_publish_data=True,
         )
         return (
             livekit_api.AccessToken(self.livekit_api_key, self.livekit_api_secret)
@@ -193,16 +220,49 @@ class TranslationWorker:
             )
             return
 
-        room = rtc.Room()
-        file: asyncio.Queue[bytes] = asyncio.Queue()
+        plans = config.participants or (
+            ParticipantPlan(
+                identity="*",
+                language=mission.source_language,
+                voice=mission.voice,
+                target_language=mission.target_language,
+            ),
+        )
 
+        room = rtc.Room()
         await room.connect(config.livekit_url, config.token())
         logger.info("connecte a la salle %s en tant que %s", config.room_name, config.identity)
 
-        source = rtc.AudioSource(_PUBLISH_SAMPLE_RATE, 1)
-        piste = rtc.LocalAudioTrack.create_audio_track("translated", source)
-        await room.local_participant.publish_track(piste, self._options_publication())
-        logger.info("piste traduite publiee (%d Hz)", _PUBLISH_SAMPLE_RATE)
+        # Une piste par locuteur : « traduit-<identite> » porte ses mots dans la
+        # langue de l'autre, avec SA voix clonee. Chaque cote n'ecoute donc que
+        # la piste de l'autre participant, jamais la voix d'origine.
+        sources: dict[str, rtc.AudioSource] = {}
+        files: dict[str, asyncio.Queue[bytes]] = {}
+        pipelines: dict[str, TranslationPipeline] = {}
+        for plan in plans:
+            nom = self._nom_piste(plan)
+            source = rtc.AudioSource(_PUBLISH_SAMPLE_RATE, 1)
+            piste = rtc.LocalAudioTrack.create_audio_track(nom, source)
+            await room.local_participant.publish_track(piste, self._options_publication())
+            sources[plan.identity] = source
+            files[plan.identity] = asyncio.Queue()
+            pipelines[plan.identity] = TranslationPipeline(
+                transcriber=self._transcriber,
+                translator=self._translator,
+                synthesizer=self._synthesizer,
+                source_language=plan.language,
+                target_language=plan.target_language,
+                voice=plan.voice,
+                sample_rate=config.input_sample_rate,
+                segmenter=Segmenter(max_chars=self._max_segment_chars),
+            )
+            logger.info(
+                "piste %s publiee (%s -> %s, voix %s)",
+                nom,
+                plan.language,
+                plan.target_language,
+                plan.voice,
+            )
 
         taches: set[asyncio.Task[None]] = set()
 
@@ -210,6 +270,10 @@ class TranslationWorker:
             if not isinstance(track, rtc.RemoteAudioTrack):
                 return
             identite = getattr(participant, "identity", "?")
+            file = files.get(identite) or files.get("*")
+            if file is None:
+                logger.info("piste audio ignoree pour %s (aucun plan pour ce participant)", identite)
+                return
             logger.info("piste audio detectee pour %s", identite)
             tache = asyncio.create_task(self._lire_piste(track, file))
             taches.add(tache)
@@ -231,22 +295,22 @@ class TranslationWorker:
 
         try:
             async with _ouverts(etages):
-                pipeline = TranslationPipeline(
-                    transcriber=self._transcriber,
-                    translator=self._translator,
-                    synthesizer=self._synthesizer,
-                    source_language=mission.source_language,
-                    target_language=mission.target_language,
-                    voice=mission.voice,
-                    sample_rate=config.input_sample_rate,
-                    segmenter=Segmenter(max_chars=self._max_segment_chars),
-                )
-
-                # Les etages sont ouverts : le prechauffage peut enfin parler au moteur.
                 if self._preheat:
-                    await self._prechauffer(mission)
+                    for plan in plans:
+                        await self._prechauffer(plan.voice, plan.target_language)
 
-                await self._boucle(file, pipeline, source)
+                await asyncio.gather(
+                    *(
+                        self._boucle(
+                            files[plan.identity],
+                            pipelines[plan.identity],
+                            sources[plan.identity],
+                            plan,
+                            room,
+                        )
+                        for plan in plans
+                    )
+                )
         finally:
             for tache in taches:
                 tache.cancel()
@@ -255,7 +319,7 @@ class TranslationWorker:
 
     # ------------------------------------------------------------------ interne
 
-    async def _prechauffer(self, mission: Mission) -> None:
+    async def _prechauffer(self, voice: str, language: str) -> None:
         """Charge le moteur de synthese avant le premier vrai segment.
 
         Mesure du 18/12 : le premier appel apres demarrage du moteur coute ~41 s
@@ -266,7 +330,7 @@ class TranslationWorker:
         debut = time.perf_counter()
         try:
             async for _ in self._synthesizer.stream(
-                "Bonjour.", voice=mission.voice, language=mission.target_language
+                "Bonjour.", voice=voice, language=language
             ):
                 pass
         except Exception as exc:  # noqa: BLE001 - un prechauffage rate n'empeche rien
@@ -305,6 +369,11 @@ class TranslationWorker:
             logger.warning("consommation non transmise (%.1f s) : %s", secondes, exc)
 
     @staticmethod
+    def _nom_piste(plan: ParticipantPlan) -> str:
+        """Nom de la piste qui porte les mots traduits d'un participant."""
+        return "traduit" if plan.identity == "*" else f"traduit-{plan.identity}"
+
+    @staticmethod
     def _options_publication() -> rtc.TrackPublishOptions:
         """Declare la piste comme micro : les clients la lisent comme une voix."""
         options = rtc.TrackPublishOptions()
@@ -331,8 +400,10 @@ class TranslationWorker:
         file: asyncio.Queue[bytes],
         pipeline: TranslationPipeline,
         source: rtc.AudioSource,
+        plan: ParticipantPlan,
+        room: rtc.Room,
     ) -> None:
-        """Traite les enonces un par un, dans l'ordre d'arrivee."""
+        """Traite les enonces d'un participant, un par un, dans l'ordre d'arrivee."""
         while True:
             enonce = await file.get()
             secondes = duration_s(enonce, self._config.input_sample_rate)
@@ -341,7 +412,8 @@ class TranslationWorker:
                 if isinstance(evenement, AudioOut):
                     await self._publier(source, evenement.pcm)
                 elif isinstance(evenement, SegmentOutcome):
-                    # Mesures uniquement : aucune trace du texte prononce.
+                    # Mesures dans les journaux ; le texte, lui, part uniquement
+                    # vers les participants de l'appel (transcription en direct).
                     logger.info(
                         "segment %d | stt %.0f ms | mt %.0f ms | tts 1er morceau %.0f ms | "
                         "%d car. -> %d car. | %d octets audio",
@@ -353,6 +425,7 @@ class TranslationWorker:
                         evenement.chars_out,
                         evenement.audio_bytes,
                     )
+                    await self._publier_transcription(room, plan, evenement)
                 elif isinstance(evenement, SegmentFailure):
                     logger.warning(
                         "segment %d abandonne a l'etage %s : %s",
@@ -362,6 +435,39 @@ class TranslationWorker:
                     )
 
             await self._declarer(secondes)
+
+    async def _publier_transcription(
+        self,
+        room: rtc.Room,
+        plan: ParticipantPlan,
+        evenement: SegmentOutcome,
+    ) -> None:
+        """Envoie le texte (origine + traduction) aux participants de l'appel.
+
+        Rien n'est journalise ni conserve : c'est la transcription affichee
+        pendant l'appel, puis oubliee.
+        """
+        if not evenement.original.strip() and not evenement.traduit.strip():
+            return
+        charge = json.dumps(
+            {
+                "type": "transcript",
+                "de": plan.identity,
+                "langue": plan.language,
+                "cible": plan.target_language,
+                "original": evenement.original,
+                "traduction": evenement.traduit,
+                "segment": evenement.segment,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        try:
+            await room.local_participant.publish_data(
+                charge, reliable=True, topic="allo-transcript"
+            )
+            logger.info("transcription transmise (%d octets)", len(charge))
+        except Exception as exc:  # noqa: BLE001 - l'affichage ne casse pas l'appel
+            logger.warning("transcription non transmise : %s", exc)
 
     async def _publier(self, source: rtc.AudioSource, pcm: bytes) -> None:
         """Pousse un morceau PCM16 24 kHz dans la piste traduite."""

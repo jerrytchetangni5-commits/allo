@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:allo/core/config/allo_config.dart';
@@ -363,12 +365,27 @@ class OnboardingController extends Notifier<OnboardingState> {
 
   // --- Validation et suppression -------------------------------------------
 
-  /// Active le profil : relit le statut auprès du service.
+  /// Active le profil : crée la voix clonée puis relit le statut du service.
   Future<void> validateProfile() async {
     if (state.submitting) return;
     await _stopPlayback();
     if (!_alive) return;
     state = state.copyWith(submitting: true, clearNotice: true);
+
+    // La voix clonée est la raison d'être de cet enregistrement : on la crée
+    // maintenant, pour que les appels la retrouvent sans redemander la voix.
+    final profil = await _creerVoixClonee();
+    if (!_alive) return;
+    if (profil.isNotEmpty) {
+      state = state.copyWith(
+        submitting: false,
+        notice: 'Votre voix est prête : vos appels seront traduits avec elle.',
+        completed: true,
+      );
+      ref.read(voiceProfileStatusProvider.notifier).set(VoiceProfileStatus.ready);
+      return;
+    }
+
     try {
       final status = await _voice.fetchStatus();
       if (!_alive) return;
@@ -388,6 +405,33 @@ class OnboardingController extends Notifier<OnboardingState> {
         submitting: false,
         notice: 'Impossible de valider le profil pour le moment.',
       );
+    }
+  }
+
+  /// Envoie l'enregistrement au service de voix pour créer le clone.
+  ///
+  /// Rend l'identifiant du profil (chaîne vide si ce n'est pas possible : pas
+  /// de service d'appel configuré, pas d'enregistrement, moteur injoignable).
+  Future<String> _creerVoixClonee() async {
+    final signal = ref.read(signalingProvider);
+    final chemin = _sample?.path;
+    if (signal == null || chemin == null || chemin.isEmpty) return '';
+
+    final magasin = ref.read(callIdentityStoreProvider);
+    final identite = await magasin.read();
+    final texte = DemoData.readingScript.map((ligne) => ligne.text).join(' ');
+    try {
+      final profil = await signal.createVoiceProfile(
+        nom: identite.nom.isEmpty ? DemoData.userName : identite.nom,
+        texte: texte,
+        langue: identite.langue,
+        cheminAudio: chemin,
+      );
+      if (profil.isNotEmpty) await magasin.merge(profil: profil);
+      return profil;
+    } catch (error) {
+      debugPrint('Allo : voix clonée impossible ($error).');
+      return '';
     }
   }
 

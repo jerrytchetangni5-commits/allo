@@ -96,6 +96,8 @@ abstract final class AlloMotion {
   static const Duration entrance = Duration(milliseconds: 900);
   static const Duration pulse = Duration(milliseconds: 2800);
   static const Duration crossing = Duration(milliseconds: 1600);
+  static const Duration stagger = Duration(milliseconds: 40);
+  static const Duration tab = Duration(milliseconds: 300);
 
   static const Curve standard = Curves.easeOutCubic;
   static const Curve emphasized = Cubic(0.2, 0.0, 0.0, 1.0);
@@ -183,6 +185,77 @@ abstract final class AlloText {
         spacing: -0.5,
         tabular: true,
       );
+
+  /// Corps de message dans une bulle.
+  static TextStyle get chatBody => _sans(16, height: 1.4);
+
+  /// Nom d'un contact dans une liste.
+  static TextStyle get listTitle =>
+      _serif(20, weight: FontWeight.w400, height: 1.2);
+
+  /// Titre de section dans une liste.
+  static TextStyle get sectionTitle =>
+      _sans(13, weight: FontWeight.w600, height: 1.3);
+
+  /// Horodatage en chiffres tabulaires (listes, bulles).
+  static TextStyle get stamp => _sans(12, height: 1.3, tabular: true);
+}
+
+/// Dimensions des composants du chat. Aucune dimension n'est écrite en dur
+/// dans les écrans.
+abstract final class AlloSize {
+  static const double avatarSm = 36;
+  static const double avatarMd = 48;
+  static const double avatarLg = 88;
+  static const double navBarHeight = 64;
+  static const double listItemMin = 72;
+  static const double composerMin = 52;
+  static const double playButton = 44;
+  static const double waveformHeight = 36;
+  static const double waveformBar = 2.5;
+  static const double waveformGap = 2.5;
+  static const double bubbleRadius = 18;
+
+  /// Rayon du coin carré, tourné vers l'émetteur.
+  static const double bubbleCorner = 4;
+  static const double bubbleMaxWidthFactor = 0.8;
+  static const double badge = 20;
+}
+
+/// Couleurs des messages et des états audio. Aucune nouvelle teinte : tout
+/// dérive de [AlloColors].
+abstract final class AlloChatColors {
+  /// Message envoyé : « papier » ivoire.
+  static const Color sentFill = AlloColors.bone;
+  static const Color sentText = AlloColors.ink;
+
+  /// Texte secondaire sur fond ivoire (contraste ≥ 4,5:1).
+  static const Color sentMeta = Color(0xFF5C564B);
+
+  /// Message reçu : fusain avec filet.
+  static const Color receivedFill = AlloColors.charcoal;
+  static const Color receivedBorder = AlloColors.line;
+  static const Color receivedText = AlloColors.bone;
+
+  /// Panneau de note vocale (toujours sombre pour garder lisibles les
+  /// couleurs audio).
+  static const Color voiceFill = AlloColors.charcoal;
+  static const Color voiceBorder = AlloColors.line;
+  static const Color voiceBorderSent = AlloColors.lineStrong;
+
+  /// Voix originale (ce qui a été dit) et voix traduite (ce que vous entendez).
+  static const Color originalVoice = AlloColors.bone;
+  static const Color translatedVoice = AlloColors.amber;
+
+  static const Color online = AlloColors.verdigris;
+  static const Color offline = AlloColors.mist;
+  static const Color unread = AlloColors.amber;
+  static const Color receiptRead = AlloColors.verdigris;
+  static const Color failure = AlloColors.madderSoft;
+
+  /// Accusé « lu » et échec sur fond ivoire (contraste ≥ 4,5:1).
+  static const Color receiptReadOnPaper = Color(0xFF28695A);
+  static const Color failureOnPaper = AlloColors.madder;
 }
 
 abstract final class AlloTheme {

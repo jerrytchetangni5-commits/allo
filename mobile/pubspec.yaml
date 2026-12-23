@@ -32,6 +32,8 @@ dependencies:
   # Fichiers temporaires d'enregistrement et d'aperçu.
   path_provider: any
   livekit_client: ^2.16.0
+  supabase_flutter: ^2.18.6
+  http: ^1.7.0
   # À activer à l'étape « intégration LiveKit » (voir README) :
   # livekit_client: any
 

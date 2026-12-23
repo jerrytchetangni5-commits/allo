@@ -11,6 +11,7 @@ import 'package:allo/core/theme/app_theme.dart';
 import 'package:allo/core/utils/elapsed_clock.dart';
 import 'package:allo/features/onboarding/models/onboarding_models.dart';
 import 'package:allo/features/onboarding/providers/onboarding_controller.dart';
+import 'package:allo/core/router/app_router.dart';
 import 'package:allo/features/onboarding/screens/onboarding_screen.dart';
 import 'package:allo/shared/animations/pressable.dart';
 
@@ -39,6 +40,11 @@ void main() {
       initialLocation: '/onboarding',
       routes: [
         GoRoute(path: '/', builder: (context, state) => const Text('Accueil test')),
+        // La fin de l'onboarding renvoie vers l'accueil de l'application.
+        GoRoute(
+          path: AlloRoutes.home,
+          builder: (context, state) => const Text('Accueil test'),
+        ),
         GoRoute(
           path: '/onboarding',
           builder: (context, state) => const OnboardingScreen(),

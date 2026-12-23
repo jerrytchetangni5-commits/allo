@@ -69,7 +69,12 @@ class AudioOut:
 
 @dataclass(frozen=True, slots=True)
 class SegmentOutcome:
-    """Mesures d'un segment traite. Aucun texte : uniquement des nombres."""
+    """Resultat d'un segment : mesures, plus le texte pour la transcription en direct.
+
+    Le texte (`original`, `traduit`) ne sert qu'a l'affichage **dans l'appel** :
+    il est transmis aux participants puis oublie, jamais journalise ni ecrit
+    sur disque.
+    """
 
     segment: int
     chars_in: int
@@ -80,6 +85,8 @@ class SegmentOutcome:
     e2e_ms: float
     audio_bytes: int
     forced_segment: bool = False
+    original: str = ""
+    traduit: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,4 +234,6 @@ class TranslationPipeline:
             e2e_ms=(time.perf_counter() - debut_tts) * 1000 + stt_ms + mt_ms,
             audio_bytes=octets,
             forced_segment=forced,
+            original=texte,
+            traduit=traduit,
         )
