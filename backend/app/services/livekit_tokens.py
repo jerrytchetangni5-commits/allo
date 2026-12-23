@@ -1,4 +1,4 @@
-import time
+from datetime import timedelta
 from uuid import uuid4
 
 from livekit import api
@@ -16,12 +16,18 @@ def issue_access_token(*, room_name: str, identity: str, name: str, ttl_seconds:
     if not settings.livekit_api_key or not settings.livekit_api_secret:
         raise RuntimeError("LIVEKIT_API_KEY / LIVEKIT_API_SECRET manquants")
 
-    grants = api.VideoGrants(room_join=True, room=room_name, can_publish=True, can_subscribe=True)
+    grants = api.VideoGrants(
+        room_join=True,
+        room=room_name,
+        can_publish=True,
+        can_subscribe=True,
+        can_publish_data=True,
+    )
     token = (
         api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
         .with_identity(identity)
         .with_name(name)
         .with_grants(grants)
-        .with_ttl(ttl_seconds)
+        .with_ttl(timedelta(seconds=ttl_seconds))
     )
     return token.to_jwt()

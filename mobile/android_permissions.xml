@@ -1,0 +1,18 @@
+<!--
+  À reporter dans android/app/src/main/AndroidManifest.xml, AVANT la balise <application>.
+  Le fichier généré par `flutter create` ne déclare INTERNET que pour le mode debug :
+  sans la ligne INTERNET, une version release ne contacte ni Supabase ni le relais.
+-->
+<uses-permission android:name="android.permission.INTERNET"/>
+<!-- Notes vocales (package `record`). La demande à l'exécution est faite par le package. -->
+<uses-permission android:name="android.permission.RECORD_AUDIO"/>
+<!-- Notifications d'appel (Android 13 et plus) : module Voix & Appels. -->
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+<!--
+  Développement uniquement, si le relais tourne en HTTP sur l'émulateur
+  (http://10.0.2.2:PORT) : ajoutez android:usesCleartextTraffic="true" sur la balise
+  <application>. Retirez-le en production : le relais doit être servi en HTTPS.
+-->
+
+<!-- android/app/build.gradle(.kts) : `record` demande minSdk 23 ou plus. -->
