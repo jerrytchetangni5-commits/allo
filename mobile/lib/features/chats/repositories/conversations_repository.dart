@@ -50,10 +50,9 @@ class DemoConversationsRepository implements ConversationsRepository {
       _backend.openOrCreateWith(contactId);
 }
 
-/// Supabase : conversations, profils des interlocuteurs et derniers messages.
-/// Limites connues (à améliorer avec une vue ou une fonction SQL du Membre 3) :
-/// le dernier message et le nombre de non lus sont calculés sur les 300 messages
-/// les plus récents seulement. Hypothèses de schéma : SupabaseSchema.
+/// Supabase : `conversations` + `conversation_members`, profils des
+/// interlocuteurs et derniers messages. Le nombre de non lus est à zéro : le
+/// schéma réel ne comporte pas d'accusé de lecture.
 class SupabaseConversationsRepository implements ConversationsRepository {
   SupabaseConversationsRepository(this._client) {
     _changes = StreamController<void>.broadcast(
@@ -83,6 +82,14 @@ class SupabaseConversationsRepository implements ConversationsRepository {
             if (!_changes.isClosed) _changes.add(null);
           },
         )
+        .onPostgresChanges(
+          event: sb.PostgresChangeEvent.all,
+          schema: 'public',
+          table: SupabaseSchema.conversationMembersTable,
+          callback: (_) {
+            if (!_changes.isClosed) _changes.add(null);
+          },
+        )
         .subscribe();
     _channel = channel;
   }
@@ -103,66 +110,88 @@ class SupabaseConversationsRepository implements ConversationsRepository {
   Future<List<Conversation>> fetchAll() async {
     final uid = _requireUserId();
     try {
-      final rows = await _client
+      final myMemberships = await _client
+          .from(SupabaseSchema.conversationMembersTable)
+          .select(SupabaseSchema.memberConversationId)
+          .eq(SupabaseSchema.memberUserId, uid);
+      final conversationIds = myMemberships
+          .map((row) => row[SupabaseSchema.memberConversationId]?.toString())
+          .whereType<String>()
+          .toSet()
+          .toList();
+      if (conversationIds.isEmpty) return const <Conversation>[];
+
+      final conversationRows = await _client
           .from(SupabaseSchema.conversationsTable)
           .select()
-          .or('${SupabaseSchema.conversationUserA}.eq.$uid,'
-              '${SupabaseSchema.conversationUserB}.eq.$uid')
-          .order(SupabaseSchema.conversationUpdatedAt, ascending: false);
-      if (rows.isEmpty) return const <Conversation>[];
+          .inFilter(SupabaseSchema.conversationId, conversationIds);
+      if (conversationRows.isEmpty) return const <Conversation>[];
 
-      String otherOf(Map<String, dynamic> row) {
-        final a = row[SupabaseSchema.conversationUserA].toString();
-        final b = row[SupabaseSchema.conversationUserB].toString();
-        return a == uid ? b : a;
+      final memberRows = await _client
+          .from(SupabaseSchema.conversationMembersTable)
+          .select(
+            '${SupabaseSchema.memberConversationId},'
+            '${SupabaseSchema.memberUserId}',
+          )
+          .inFilter(SupabaseSchema.memberConversationId, conversationIds);
+
+      final others = <String, String>{};
+      for (final row in memberRows) {
+        final convId = row[SupabaseSchema.memberConversationId]?.toString();
+        final memberId = row[SupabaseSchema.memberUserId]?.toString();
+        if (convId == null || memberId == null || memberId == uid) continue;
+        others[convId] = memberId;
       }
+      final otherIds = others.values.toSet().toList();
+      if (otherIds.isEmpty) return const <Conversation>[];
 
-      final otherIds = rows.map(otherOf).toSet().toList();
       final profileRows = await _client
           .from(SupabaseSchema.profilesTable)
           .select()
-          .filter(SupabaseSchema.profileId, 'in', '(${otherIds.join(',')})');
+          .inFilter(SupabaseSchema.profileId, otherIds);
       final contacts = <String, Contact>{
         for (final row in profileRows)
           row[SupabaseSchema.profileId].toString():
               ContactDto.fromProfileRow(row),
       };
 
-      final conversationIds =
-          rows.map((r) => r[SupabaseSchema.conversationId].toString()).toList();
       final messageRows = await _client
           .from(SupabaseSchema.messagesTable)
-          .select()
-          .filter(SupabaseSchema.messageConversationId, 'in',
-              '(${conversationIds.join(',')})')
+          .select('*, ${SupabaseSchema.voiceMessagesTable}(*)')
+          .inFilter(SupabaseSchema.messageConversationId, conversationIds)
           .order(SupabaseSchema.messageCreatedAt, ascending: false)
           .limit(300);
 
       final last = <String, ChatMessage>{};
-      final unread = <String, int>{};
       for (final row in messageRows) {
-        final message = MessageDto.fromRow(row);
-        last.putIfAbsent(message.conversationId, () => message);
-        if (message.senderId != uid &&
-            row[SupabaseSchema.messageReadAt] == null) {
-          unread[message.conversationId] =
-              (unread[message.conversationId] ?? 0) + 1;
+        final map = Map<String, dynamic>.from(row as Map);
+        // Un message vocal est créé en deux temps : `messages` d'abord
+        // (`contenu` vide), puis `voice_messages`. On ignore la ligne texte
+        // vide en attendant la jointure.
+        if (MessageDto.embeddedVoiceRow(map) == null &&
+            (map[SupabaseSchema.messageContenu]?.toString() ?? '').isEmpty) {
+          continue;
         }
+        final message = MessageDto.fromRow(map);
+        last.putIfAbsent(message.conversationId, () => message);
       }
 
       final conversations = <Conversation>[];
-      for (final row in rows) {
+      for (final raw in conversationRows) {
+        final row = Map<String, dynamic>.from(raw as Map);
         final id = row[SupabaseSchema.conversationId].toString();
-        final contact = contacts[otherOf(row)];
+        final otherId = others[id];
+        final contact = otherId == null ? null : contacts[otherId];
         if (contact == null) continue;
         conversations.add(Conversation(
           id: id,
           contact: contact,
           updatedAt: last[id]?.createdAt ??
-              DateTime.tryParse('${row[SupabaseSchema.conversationUpdatedAt]}')
+              DateTime.tryParse(
+                      '${row[SupabaseSchema.conversationCreatedAt]}')
                   ?.toLocal() ??
               DateTime.now(),
-          unreadCount: unread[id] ?? 0,
+          unreadCount: 0,
           lastMessage: last[id],
         ));
       }
@@ -186,25 +215,44 @@ class SupabaseConversationsRepository implements ConversationsRepository {
   Future<Conversation> openOrCreateWith(String contactId) async {
     final uid = _requireUserId();
     try {
-      final existing = await _client
-          .from(SupabaseSchema.conversationsTable)
-          .select()
-          .or('and(${SupabaseSchema.conversationUserA}.eq.$uid,'
-              '${SupabaseSchema.conversationUserB}.eq.$contactId),'
-              'and(${SupabaseSchema.conversationUserA}.eq.$contactId,'
-              '${SupabaseSchema.conversationUserB}.eq.$uid)')
-          .maybeSingle();
-      var id = existing?[SupabaseSchema.conversationId]?.toString();
+      final mine = await _client
+          .from(SupabaseSchema.conversationMembersTable)
+          .select(SupabaseSchema.memberConversationId)
+          .eq(SupabaseSchema.memberUserId, uid);
+      final myIds = mine
+          .map((row) => row[SupabaseSchema.memberConversationId]?.toString())
+          .whereType<String>()
+          .toSet()
+          .toList();
+      String? id;
+      if (myIds.isNotEmpty) {
+        final shared = await _client
+            .from(SupabaseSchema.conversationMembersTable)
+            .select(SupabaseSchema.memberConversationId)
+            .eq(SupabaseSchema.memberUserId, contactId)
+            .inFilter(SupabaseSchema.memberConversationId, myIds)
+            .limit(1);
+        if (shared.isNotEmpty) {
+          id = shared.first[SupabaseSchema.memberConversationId]?.toString();
+        }
+      }
       if (id == null) {
         final created = await _client
             .from(SupabaseSchema.conversationsTable)
-            .insert({
-              SupabaseSchema.conversationUserA: uid,
-              SupabaseSchema.conversationUserB: contactId,
-            })
-            .select()
+            .insert({SupabaseSchema.conversationCreatedBy: uid})
+            .select(SupabaseSchema.conversationId)
             .single();
         id = created[SupabaseSchema.conversationId].toString();
+        await _client.from(SupabaseSchema.conversationMembersTable).insert([
+          {
+            SupabaseSchema.memberConversationId: id,
+            SupabaseSchema.memberUserId: uid,
+          },
+          {
+            SupabaseSchema.memberConversationId: id,
+            SupabaseSchema.memberUserId: contactId,
+          },
+        ]);
       }
       final conversation = await byId(id);
       if (conversation == null) {

@@ -148,6 +148,20 @@ class RelayClient:
 
         return mission
 
+    async def room_mission(self, room_name: str) -> dict:
+        """Ordre de mission d'une salle, pour un worker dispatche par LiveKit.
+
+        Un worker auto-dispatche ne connait que le nom de la salle : c'est le backend
+        qui retrouve l'appel, les langues, les voix clonees et le quota restant.
+
+        Returns:
+            Le corps JSON brut : `call_id`, `translation_enabled`, `reason`,
+            `participants` (identite, langue, langue cible, voix), `remaining_seconds`.
+        """
+        from urllib.parse import quote
+
+        return await self._get(f"/internal/calls/by-room/{quote(room_name, safe='')}/mission")
+
     async def report_usage(self, call_id: str, seconds: float) -> None:
         """Declare les secondes traduites pour cet appel.
 

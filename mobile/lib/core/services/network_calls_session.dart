@@ -2,164 +2,217 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
 import 'package:allo/core/config/allo_config.dart';
+import 'package:allo/core/constants/supabase_schema.dart';
 import 'package:allo/core/models/call_models.dart';
 import 'package:allo/core/models/language.dart';
 import 'package:allo/core/providers.dart';
-import 'package:allo/core/services/call_identity_store.dart';
-import 'package:allo/core/services/signaling_client.dart';
+import 'package:allo/features/auth/providers/auth_providers.dart';
+import 'package:allo/features/settings/models/profile_dto.dart';
 
-/// Session d'appel de l'appareil, vivante pour toute l'application.
+/// Session d'écoute des appels entrants, vivante pour toute l'application.
 ///
-/// Sans elle, la présence et la sonnerie ne fonctionnaient que sur l'onglet
-/// Contacts : un appel entrant ailleurs ne sonnait pas. Elle se connecte une
-/// fois, écoute la file d'événements et transmet les appels au service d'appel.
-class NetworkCallsSession {
+/// Elle s'appuie sur Supabase Realtime : la table `calls` est publiée et la
+/// RLS ne livre que les appels où l'utilisateur est participant. Un INSERT
+/// `en_attente` dont je suis le destinataire fait sonner l'application ; un
+/// UPDATE vers un statut terminal (refusé, terminé, manqué) raccroche.
+///
+/// La présence en ligne est gérée par `PresenceNotifier` (canal
+/// `allo-presence`) : cette session ne la démarre pas pour éviter un double
+/// abonnement.
+class NetworkCallsSession extends ChangeNotifier {
   NetworkCallsSession(this._ref);
 
   final Ref _ref;
-  StreamSubscription<SignalingEvent>? _abonnement;
-  Timer? _relance;
-  Timer? _garde;
-  bool _closing = false;
+  sb.SupabaseClient? _client;
+  sb.RealtimeChannel? _channel;
+  String? _userId;
+  String? _listeningUserId;
+  bool _disposed = false;
+  bool _listening = false;
 
-  CallSession? get session => _ref.read(signalingProvider)?.session;
-  bool get isConnected => session != null;
-  List<Peer> get peers => _peers;
-  List<Peer> _peers = const [];
+  bool get isListening => _listening;
 
-  final StreamController<List<Peer>> _peersController =
-      StreamController<List<Peer>>.broadcast();
-  Stream<List<Peer>> get peersStream => _peersController.stream;
-
-  SignalingClient? get _signal => _ref.read(signalingProvider);
-
-  /// Se connecte (ou retrouve la session) et reste à l'écoute.
-  /// Surveillance : si le socket est tombé (mise en veille, changement de
-  /// réseau), on se reconnecte sans attendre une action de l'utilisateur.
-  void _surveiller() {
-    _garde?.cancel();
-    _garde = Timer.periodic(const Duration(seconds: 25), (_) {
-      final signal = _signal;
-      if (signal == null || _closing) return;
-      final perdue = signal.session == null || !signal.isConnected;
-      if (perdue) {
-        debugPrint('Allo : session ou socket perdu, reconnexion');
-        unawaited(ensureConnected());
+  /// Commence à écouter les appels de [userId] (idempotent).
+  Future<void> start(String userId) async {
+    if (_disposed || _listeningUserId == userId) return;
+    await stop();
+    if (_disposed) return;
+    final service = _ref.read(supabaseServiceProvider);
+    final client = service?.client;
+    if (client == null) return;
+    _client = client;
+    _userId = userId;
+    final channel = client.channel('allo-calls-$userId').onPostgresChanges(
+          event: sb.PostgresChangeEvent.all,
+          schema: 'public',
+          table: SupabaseSchema.callsTable,
+          callback: _onCallsChange,
+        );
+    _channel = channel;
+    channel.subscribe((status, error) {
+      if (_disposed || _channel != channel) return;
+      if (status == sb.RealtimeSubscribeStatus.subscribed) {
+        _listeningUserId = userId;
+        _setListening(true);
+      } else if (status == sb.RealtimeSubscribeStatus.channelError ||
+          status == sb.RealtimeSubscribeStatus.timedOut ||
+          status == sb.RealtimeSubscribeStatus.closed) {
+        debugPrint('Allo : appels temps réel indisponibles ($error).');
+        _setListening(false);
       }
     });
   }
 
-  Future<void> ensureConnected() async {
-    debugPrint('Allo : session d’appel — connexion demandée');
-    final signal = _signal;
-    if (signal == null || _closing) return;
-    if (signal.session != null && signal.isConnected) {
-      await refresh();
-      return;
-    }
-    final identite = await _ref.read(callIdentityStoreProvider).read();
-    if (identite.nom.trim().isEmpty) return; // rien à faire sans nom
-    try {
-      await signal.connect(
-        identite.nom,
-        langue: identite.langue,
-        profil: identite.profil,
-      );
-      await _abonnement?.cancel();
-      _abonnement = signal.events.listen(_surEvenement);
-      _surveiller();
-      await refresh();
-    } catch (error) {
-      debugPrint('Allo : session d’appel indisponible ($error).');
-      _relance?.cancel();
-      _relance = Timer(const Duration(seconds: 8), () => unawaited(ensureConnected()));
+  /// Arrête l'écoute et retire le canal Realtime.
+  Future<void> stop() async {
+    final channel = _channel;
+    final client = _client;
+    _channel = null;
+    _client = null;
+    _userId = null;
+    _listeningUserId = null;
+    _setListening(false);
+    if (client != null && channel != null) {
+      try {
+        await client.removeChannel(channel);
+      } catch (_) {
+        // Canal déjà fermé : rien à faire.
+      }
     }
   }
 
-  /// Connexion explicite depuis l'interface (bouton « Me connecter »).
-  Future<void> connect(String nom, {required Language langue, String profil = ''}) async {
-    final signal = _signal;
-    if (signal == null) return;
-    final session = await signal.connect(nom, langue: langue.code, profil: profil);
-    await _ref
-        .read(callIdentityStoreProvider)
-        .merge(nom: session.nom, langue: langue.code);
-    await _abonnement?.cancel();
-    _abonnement = signal.events.listen(_surEvenement);
-    _surveiller();
-    await refresh();
+  void _setListening(bool value) {
+    if (_disposed || _listening == value) return;
+    _listening = value;
+    notifyListeners();
   }
 
-  Future<void> refresh() async {
-    final signal = _signal;
-    if (signal?.session == null) return;
-    try {
-      _publier(await signal!.peers());
-    } catch (error) {
-      debugPrint('Allo : liste des correspondants indisponible ($error).');
-    }
-  }
-
-  void _publier(List<Peer> pairs) {
-    _peers = pairs;
-    if (!_peersController.isClosed) _peersController.add(pairs);
-  }
-
-  void _surEvenement(SignalingEvent evenement) {
-    final service = _ref.read(callServiceProvider);
-    switch (evenement.type) {
-      case 'presence':
-        unawaited(refresh());
-      case 'incoming_call':
-        final appel = evenement.appel;
-        if (appel == null) return;
-        final appelant = appel['appelant'] as Map<String, dynamic>?;
-        unawaited(service.handleIncomingEvent(IncomingCall(
-          id: appel['id'] as String,
-          caller: CallParty(
-            id: appelant?['id'] as String? ?? 'inconnu',
-            name: appelant?['nom'] as String? ?? 'Inconnu',
-            subtitle: 'Appel entrant',
-            language: Language.fromCode(appel['langue_source'] as String?) ?? Language.fr,
-          ),
-          targetLanguage: Language.fromCode(appel['langue_cible'] as String?) ?? Language.fr,
-          translationReady: appel['traduction'] as bool? ?? true,
-        )));
-      case 'call_declined':
-      case 'call_ended':
-        unawaited(service.hangUp());
-      case 'session_lost':
-        unawaited(_abonnement?.cancel() ?? Future<void>.value());
-        _abonnement = null;
-        _signal?.reset();
-        _publier(const []);
-        // Le service d'appel ne connait plus notre cle : on se reinscrit.
-        _relance?.cancel();
-        _relance = Timer(const Duration(seconds: 2), () => unawaited(ensureConnected()));
-      default:
+  void _onCallsChange(sb.PostgresChangePayload payload) {
+    if (_disposed || _userId == null) return;
+    final row = payload.newRecord;
+    switch (payload.eventType) {
+      case sb.PostgresChangeEvent.insert:
+        if (row[SupabaseSchema.callReceiverId]?.toString() != _userId) return;
+        if (row[SupabaseSchema.callStatut]?.toString() !=
+            SupabaseSchema.callStatusPending) {
+          return;
+        }
+        unawaited(_onIncomingCall(row));
+      case sb.PostgresChangeEvent.update:
+        final statut = row[SupabaseSchema.callStatut]?.toString();
+        if (statut != SupabaseSchema.callStatusDeclined &&
+            statut != SupabaseSchema.callStatusEnded &&
+            statut != SupabaseSchema.callStatusMissed) {
+          return;
+        }
+        final callId = row[SupabaseSchema.callId]?.toString();
+        if (callId == null || callId.isEmpty) return;
+        final service = _ref.read(callServiceProvider);
+        final active = service.current.call?.id;
+        final phase = service.current.phase;
+        if (active == callId &&
+            phase != CallPhase.idle &&
+            phase != CallPhase.ended) {
+          unawaited(service.hangUp());
+        }
+      case sb.PostgresChangeEvent.delete:
+      case sb.PostgresChangeEvent.all:
         break;
     }
   }
 
+  Future<void> _onIncomingCall(Map<String, dynamic> row) async {
+    final callId = row[SupabaseSchema.callId]?.toString();
+    final callerId = row[SupabaseSchema.callCallerId]?.toString();
+    if (callId == null ||
+        callId.isEmpty ||
+        callerId == null ||
+        callerId.isEmpty) {
+      return;
+    }
+    final service = _ref.read(callServiceProvider);
+    final currentPhase = service.current.phase;
+    if (currentPhase != CallPhase.idle && currentPhase != CallPhase.ended) {
+      return;
+    }
+
+    var callerName = 'Inconnu';
+    var callerLanguage = Language.fromCode(
+      row[SupabaseSchema.callCallerLanguage]?.toString(),
+    );
+    final client = _client;
+    if (client != null) {
+      try {
+        final rows = await client
+            .from(SupabaseSchema.profilesTable)
+            .select()
+            .eq(SupabaseSchema.profileId, callerId)
+            .limit(1);
+        if (rows.isNotEmpty) {
+          final profile = Map<String, dynamic>.from(rows.first as Map);
+          callerName = ProfileDto.displayNameFromRow(profile);
+          callerLanguage ??= Language.fromCode(
+            profile[SupabaseSchema.profileLanguage]?.toString(),
+          );
+        }
+      } catch (error) {
+        debugPrint('Allo : profil de l’appelant indisponible ($error).');
+      }
+    }
+    if (_disposed) return;
+
+    final targetLanguage = Language.fromCode(
+          row[SupabaseSchema.callCalleeLanguage]?.toString(),
+        ) ??
+        Language.fr;
+    unawaited(
+      service.handleIncomingEvent(
+        IncomingCall(
+          id: callId,
+          caller: CallParty(
+            id: callerId,
+            name: callerName,
+            subtitle: 'Appel entrant',
+            language: callerLanguage ?? Language.fr,
+          ),
+          targetLanguage: targetLanguage,
+          translationReady:
+              row[SupabaseSchema.callTranslationRequested] == true,
+        ),
+      ),
+    );
+  }
+
+  @override
   void dispose() {
-    _closing = true;
-    _garde?.cancel();
-    _relance?.cancel();
-    _relance = null;
-    unawaited(_abonnement?.cancel() ?? Future<void>.value());
-    _abonnement = null;
-    if (!_peersController.isClosed) _peersController.close();
+    _disposed = true;
+    final channel = _channel;
+    final client = _client;
+    _channel = null;
+    _client = null;
+    _userId = null;
+    _listeningUserId = null;
+    _listening = false;
+    if (client != null && channel != null) {
+      unawaited(
+        client.removeChannel(channel).then<void>((_) {}, onError: (_) {}),
+      );
+    }
+    super.dispose();
   }
 }
 
 /// Session unique de l'application (créée au premier accès, détruite à la fin).
 final networkCallsSessionProvider = Provider<NetworkCallsSession>((ref) {
   final session = NetworkCallsSession(ref);
-  debugPrint('Allo : session d’appel — api=${AlloConfig.apiUrl}');
-  if (AlloConfig.networkCalls) {
-    unawaited(session.ensureConnected());
+  final auth = ref.watch(authSessionProvider);
+  if (AlloConfig.networkCalls && auth is AuthSignedIn) {
+    final userId = auth.session.userId;
+    debugPrint('Allo : écoute des appels — api=${AlloConfig.apiBaseUrl}');
+    unawaited(session.start(userId));
   }
   ref.onDispose(session.dispose);
   return session;

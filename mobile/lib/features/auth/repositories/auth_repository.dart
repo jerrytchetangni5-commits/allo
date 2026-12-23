@@ -153,9 +153,17 @@ class SupabaseAuthRepository implements AuthRepository {
   @override
   Future<SignUpOutcome> signUp(SignUpData data) async {
     final username = (data.username ?? '').trim();
+    // Le trigger `handle_new_user` lit `prenom`, `nom` et `langue` dans
+    // `raw_user_meta_data` pour créer la ligne `profiles`.
+    final fullName = data.displayName.trim();
+    final parts =
+        fullName.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    final prenom = parts.isEmpty ? '' : parts.first;
+    final nom = parts.length > 1 ? parts.sublist(1).join(' ') : '';
     final metadata = <String, dynamic>{
-      'display_name': data.displayName.trim(),
-      'language': data.language.code,
+      'prenom': prenom,
+      'nom': nom,
+      'langue': data.language.code,
       if (username.isNotEmpty) 'username': username,
     };
     try {

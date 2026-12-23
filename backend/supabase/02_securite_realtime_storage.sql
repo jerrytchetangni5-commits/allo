@@ -206,8 +206,15 @@ begin
   foreach t in array array['messages', 'voice_messages', 'calls', 'conversation_members'] loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);
-    exception when duplicate_object then
-      null; -- déjà ajoutée
+    exception
+      when duplicate_object then
+        null; -- deja ajoutee
+      when undefined_object then
+        -- Publication absente (projet Supabase non standard, base locale sans
+        -- Realtime). Sans cette branche, l'erreur interrompait le script AVANT le
+        -- trigger de creation de profil (section 6) et le bucket (section 7) :
+        -- l'installation restait a moitie faite et silencieuse.
+        raise notice 'publication supabase_realtime absente : Realtime non active pour %', t;
     end;
   end loop;
 end $$;

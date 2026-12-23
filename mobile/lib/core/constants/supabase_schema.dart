@@ -1,77 +1,107 @@
-/// ════════════════════════════════════════════════════════════════════════════
-///  HYPOTHÈSES À CONFIRMER — schéma Supabase et contrat du relais FastAPI
-/// ════════════════════════════════════════════════════════════════════════════
-///
-/// Le cahier des charges ne détaille ni le schéma PostgreSQL, ni les buckets
-/// Storage, ni le corps de la requête vocale. Tout ce qui est ci-dessous est
-/// une HYPOTHÈSE de travail, centralisée ici pour être corrigée en un seul
-/// endroit (et nulle part ailleurs dans le code) :
-///
-///  * schéma, colonnes et règles RLS      → à confirmer avec le Membre 3 ;
-///  * champs multipart, réponse, suivi    → à confirmer avec les Membres 1 et 2 ;
-///  * historique des appels               → à coordonner avec le Membre 2
-///    (aucune route n'est inventée : voir UnconfiguredCallHistoryRepository).
+/// Schéma réel Supabase (`backend/supabase/01_schema.sql` et
+/// `02_securite_realtime_storage.sql`). Toute requête du mobile passe par ces
+/// constantes : aucune colonne inventée.
 ///
 /// Mode démonstration : ces constantes ne sont jamais utilisées.
 abstract final class SupabaseSchema {
   // --- profiles (une ligne par utilisateur, id = auth.users.id) -------------
   static const String profilesTable = 'profiles';
   static const String profileId = 'id';
-  static const String profileDisplayName = 'display_name';
   static const String profileUsername = 'username';
-  static const String profileEmail = 'email';
-  static const String profilePhone = 'phone';
-  static const String profileLanguage = 'language'; // 'fr' | 'en' | 'es'
+  static const String profileNom = 'nom';
+  static const String profilePrenom = 'prenom';
+  static const String profilePhone = 'telephone';
+  static const String profileLanguage = 'langue'; // 'fr' | 'en' | 'es'
   static const String profileAvatarUrl = 'avatar_url';
+  static const String profileStatut = 'statut';
+  static const String profileCreatedAt = 'created_at';
 
-  /// 'none' | 'processing' | 'ready'
-  static const String profileVoiceStatus = 'voice_status';
-  static const String profileVoiceProfileId = 'voice_profile_id';
-  static const String profileVoiceOnboardingRequired =
-      'voice_onboarding_required';
-
-  // --- contacts (owner_id possède contact_id) -------------------------------
+  // --- contacts --------------------------------------------------------------
+  // Une ligne par lien : user_id possède contact_user_id.
   static const String contactsTable = 'contacts';
-  static const String contactOwnerId = 'owner_id';
-  static const String contactUserId = 'contact_id';
+  static const String contactId = 'id';
+  static const String contactOwnerId = 'user_id';
+  static const String contactUserId = 'contact_user_id';
+  static const String contactStatut = 'statut'; // en_attente | accepte | bloque
+  static const String contactStatusAccepted = 'accepte';
+  static const String contactCreatedAt = 'created_at';
 
-  // --- conversations (individuelles : user_a et user_b) ---------------------
+  // --- conversations (individuelles : deux membres via conversation_members) -
   static const String conversationsTable = 'conversations';
   static const String conversationId = 'id';
-  static const String conversationUserA = 'user_a';
-  static const String conversationUserB = 'user_b';
-  static const String conversationUpdatedAt = 'updated_at';
+  static const String conversationCreatedBy = 'created_by';
+  static const String conversationCreatedAt = 'created_at';
+
+  // --- conversation_members --------------------------------------------------
+  static const String conversationMembersTable = 'conversation_members';
+  static const String memberId = 'id';
+  static const String memberConversationId = 'conversation_id';
+  static const String memberUserId = 'user_id';
+  static const String memberJoinedAt = 'joined_at';
 
   // --- messages (texte et vocal) --------------------------------------------
   static const String messagesTable = 'messages';
   static const String messageId = 'id';
   static const String messageConversationId = 'conversation_id';
   static const String messageSenderId = 'sender_id';
+  static const String messageContenu = 'contenu';
+  static const String messageLanguage = 'langue_originale';
   static const String messageCreatedAt = 'created_at';
-  static const String messageDeliveredAt = 'delivered_at';
-  static const String messageReadAt = 'read_at';
-  static const String messageClientId = 'client_id';
 
-  /// 'text' | 'voice'
-  static const String messageKind = 'kind';
-  static const String messageBody = 'body';
-  static const String messageLanguage = 'language';
-  static const String messageTranslatedBody = 'translated_body';
-  static const String messageTranslatedLanguage = 'translated_language';
+  // --- voice_messages (jointure 1–1 avec messages) ---------------------------
+  static const String voiceMessagesTable = 'voice_messages';
+  static const String voiceMessageId = 'id';
+  static const String voiceMessageMessageId = 'message_id';
+  static const String voiceOriginalUrl = 'audio_original_url';
+  static const String voiceTranslatedUrl = 'audio_traduit_url';
+  static const String voiceTranscription = 'transcription';
+  static const String voiceTraduction = 'traduction';
+  static const String voiceLangueOriginale = 'langue_originale';
+  static const String voiceLangueDestination = 'langue_destination';
+  static const String voiceStatut = 'statut';
+  static const String voiceCreatedAt = 'created_at';
 
-  /// Étape de traitement : 'processing' | 'transcribing' | 'translating' |
-  /// 'synthesizing' | 'available' | 'failed'
-  static const String voiceStage = 'voice_stage';
-  static const String voiceFailureReason = 'voice_failure_reason';
-  static const String voiceDurationMs = 'voice_duration_ms';
-  static const String voiceTranslatedDurationMs = 'voice_translated_duration_ms';
-  static const String voiceOriginalPath = 'voice_original_path';
-  static const String voiceTranslatedPath = 'voice_translated_path';
+  /// Valeurs EXACTES du CHECK `statut_audio_valide`.
+  static const String voiceStatusPending = 'en_attente';
+  static const String voiceStatusProcessing = 'en_traitement';
+  static const String voiceStatusDone = 'termine';
+  static const String voiceStatusError = 'erreur';
 
-  /// Pics de la forme d'onde (liste JSON de nombres 0..1), si le backend les fournit.
-  static const String voicePeaks = 'voice_peaks';
-  static const String voiceTranscript = 'voice_transcript';
-  static const String voiceTranslatedTranscript = 'voice_translated_transcript';
+  // --- voice_profiles (profil vocal cloné, un par utilisateur) ---------------
+  static const String voiceProfilesTable = 'voice_profiles';
+  static const String voiceProfileId = 'id';
+  static const String voiceProfileUserId = 'user_id';
+  static const String voiceProfileRemoteId = 'voicestudio_profile_id';
+  static const String voiceProfileLangue = 'langue';
+  static const String voiceProfileConsentement = 'consentement';
+  static const String voiceProfileConsentementDate = 'consentement_date';
+  static const String voiceProfileCreatedAt = 'created_at';
+
+  // --- calls -----------------------------------------------------------------
+  static const String callsTable = 'calls';
+  static const String callId = 'id';
+  static const String callCallerId = 'caller_id';
+  static const String callReceiverId = 'receiver_id';
+  static const String callRoomName = 'room_name';
+  static const String callStatut = 'statut';
+  static const String callDateDebut = 'date_debut';
+  static const String callDateFin = 'date_fin';
+  static const String callDuree = 'duree';
+  static const String callCreatedAt = 'created_at';
+  static const String callTranslationRequested = 'translation_requested';
+  static const String callTranslationEnabled = 'translation_enabled';
+  static const String callTranslationUnavailableReason =
+      'translation_unavailable_reason';
+  static const String callCallerLanguage = 'caller_language';
+  static const String callCalleeLanguage = 'callee_language';
+  static const String callEndReason = 'end_reason';
+
+  /// Valeurs EXACTES du CHECK `statut_appel_valide`.
+  static const String callStatusPending = 'en_attente';
+  static const String callStatusActive = 'en_cours';
+  static const String callStatusEnded = 'termine';
+  static const String callStatusMissed = 'manque';
+  static const String callStatusDeclined = 'refuse';
 
   // --- Storage (bucket PRIVÉ : uniquement des URL signées, jamais publiques) -
   static const String voiceBucket = 'voice-notes';
@@ -83,18 +113,24 @@ abstract final class SupabaseSchema {
 
 /// Contrat du relais FastAPI pour les fonctions vocales.
 abstract final class VoiceRelayContract {
-  // CONFIRMÉS par le cahier des charges :
   static const String sendVoicePath = '/api/messages/voice';
   static String deleteVoicePath(String id) =>
       '/api/voice/${Uri.encodeComponent(id)}';
 
-  // À CONFIRMER avec les Membres 1 et 2 :
+  /// Création réelle du profil vocal (multipart audio + consentement).
+  static const String createProfilePath = '/voice/profiles/sample';
+  static const String myProfilePath = '/voice/profiles/me';
+
   static const String fieldAudio = 'audio';
   static const String fieldConversationId = 'conversation_id';
   static const String fieldClientId = 'client_id';
   static const String fieldSenderLanguage = 'sender_language';
   static const String fieldRecipientLanguage = 'recipient_language';
   static const String fieldDurationMs = 'duration_ms';
+  static const String fieldLanguage = 'langue';
+  static const String fieldName = 'nom';
+  static const String fieldText = 'texte';
+  static const String fieldConsent = 'consentement';
 
   /// Type MIME du fichier envoyé (AAC dans un conteneur MP4, d'après le
   /// réglage d'enregistrement). À aligner sur ce que Deepgram accepte côté relais.
@@ -105,4 +141,30 @@ abstract final class VoiceRelayContract {
     final value = json?['message_id'] ?? json?['id'];
     return value?.toString();
   }
+
+  /// Identifiant du profil vocal renvoyé par le backend.
+  static String? parseVoiceProfileId(Map<String, dynamic>? json) {
+    final value = json?['voicestudio_profile_id'] ?? json?['id'];
+    final text = value?.toString();
+    return (text == null || text.isEmpty) ? null : text;
+  }
+}
+
+/// Contrat du backend FastAPI pour les appels (`backend/app/routers/calls.py`).
+abstract final class CallsContract {
+  static const String callsPath = '/calls';
+  static String callPath(String id) =>
+      '/calls/${Uri.encodeComponent(id)}';
+  static String acceptPath(String id) =>
+      '/calls/${Uri.encodeComponent(id)}/accept';
+  static String tokenPath(String id) =>
+      '/calls/${Uri.encodeComponent(id)}/token';
+  static String statusPath(String id) =>
+      '/calls/${Uri.encodeComponent(id)}/status';
+
+  static const String fieldReceiverId = 'receiver_id';
+  static const String fieldTranslationRequested = 'translation_requested';
+  static const String fieldSourceLanguage = 'source_language';
+  static const String fieldTargetLanguage = 'target_language';
+  static const String fieldStatut = 'statut';
 }

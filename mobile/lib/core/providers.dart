@@ -7,9 +7,9 @@ import 'package:allo/core/services/api_client.dart';
 import 'package:allo/core/services/audio_player_service.dart';
 import 'package:allo/core/services/call_identity_store.dart';
 import 'package:allo/core/services/call_service.dart';
+import 'package:allo/core/services/calls_api.dart';
 import 'package:allo/core/services/livekit_call_service.dart';
 import 'package:allo/core/services/ringtone_service.dart';
-import 'package:allo/core/services/signaling_client.dart';
 import 'package:allo/core/services/notification_service.dart';
 import 'package:allo/core/services/presence_service.dart';
 import 'package:allo/core/services/supabase_service.dart';
@@ -102,22 +102,31 @@ final presenceServiceProvider = Provider<PresenceService>((ref) {
 // une. Les tests les remplacent par `overrideWithValue`.
 
 final voiceProfileServiceProvider = Provider<VoiceProfileService>((ref) {
-  final VoiceProfileService service = AlloConfig.demoMicPermission == 'denied'
-      ? MockVoiceProfileService(
-          permission: MicPermission.denied,
-          initialStatus: AlloConfig.skipOnboarding
-              ? VoiceProfileStatus.ready
-              : VoiceProfileStatus.none,
-        )
-      : MicrophoneVoiceProfileService();
+  final VoiceProfileService service;
+  if (AlloConfig.isDemo) {
+    service = MockVoiceProfileService(
+      permission: AlloConfig.demoMicPermission == 'denied'
+          ? MicPermission.denied
+          : MicPermission.granted,
+      initialStatus: AlloConfig.skipOnboarding
+          ? VoiceProfileStatus.ready
+          : VoiceProfileStatus.none,
+    );
+  } else {
+    service = MicrophoneVoiceProfileService(
+      apiClient: ref.watch(apiClientProvider),
+      identity: ref.watch(callIdentityStoreProvider),
+    );
+  }
   ref.onDispose(service.dispose);
   return service;
 });
 
 final voicePreviewServiceProvider = Provider<VoicePreviewService>((ref) {
-  final VoicePreviewService service = AlloConfig.demoMicPermission == 'denied'
-      ? MockVoicePreviewService()
-      : JustAudioVoicePreviewService();
+  final VoicePreviewService service =
+      (AlloConfig.isDemo || AlloConfig.demoMicPermission == 'denied')
+          ? MockVoicePreviewService()
+          : JustAudioVoicePreviewService();
   ref.onDispose(service.dispose);
   return service;
 });
@@ -127,12 +136,11 @@ final callIdentityStoreProvider = Provider<CallIdentityStore>((ref) {
   return CallIdentityStore();
 });
 
-/// Signalisation d'appel (backend), active des que `ALLO_API_URL` est fourni.
-final signalingProvider = Provider<SignalingClient?>((ref) {
-  if (AlloConfig.apiUrl.trim().isEmpty) return null;
-  final client = SignalingClient(baseUrl: AlloConfig.apiUrl);
-  ref.onDispose(client.dispose);
-  return client;
+/// Client HTTP des routes `/calls`. Null en démonstration ou sans serveur
+/// relais configuré : aucun appel réel n'est possible.
+final callsApiProvider = Provider<CallsApi?>((ref) {
+  if (AlloConfig.isDemo || !AlloConfig.hasRelayApi) return null;
+  return CallsApi(ref.watch(apiClientProvider));
 });
 
 /// Sonnerie d'appel entrant.
@@ -142,13 +150,13 @@ final ringtoneProvider = Provider<RingtonePlayer>((ref) {
   return player;
 });
 
-/// Appel reel des qu'un service d'appel ou un jeton LiveKit est configure ;
-/// sinon l'application reste en demonstration.
+/// Appel reel des qu'un service d'appel (backend) ou un jeton LiveKit fixe est
+/// configure ; sinon l'application reste en demonstration.
 final callServiceProvider = Provider<CallService>((ref) {
-  final signaling = ref.watch(signalingProvider);
-  final CallService service = (signaling != null || AlloConfig.realCalls)
+  final callsApi = ref.watch(callsApiProvider);
+  final CallService service = (callsApi != null || AlloConfig.realCalls)
       ? LiveKitCallService(
-          signaling: signaling,
+          callsApi: callsApi,
           credentials: AlloConfig.realCalls
               ? CallCredentials(
                   url: AlloConfig.livekitUrl,

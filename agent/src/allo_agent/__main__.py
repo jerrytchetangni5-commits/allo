@@ -133,6 +133,11 @@ def _analyseur() -> argparse.ArgumentParser:
         help="essai local explicite : aucune verification de consentement ni de quota",
     )
 
+    sous_analyseurs.add_parser(
+        "worker",
+        help="worker LiveKit : recoit automatiquement les salles et les traduit",
+    )
+
     note = sous_analyseurs.add_parser("note", help="traduit une note vocale (WAV)")
     note.add_argument("--file", required=True, help="WAV d'entree (PCM16)")
     note.add_argument("--out", required=True, help="WAV de sortie (24 kHz)")
@@ -230,8 +235,14 @@ async def _dev(args: argparse.Namespace) -> int:
     )
 
     # Sans backend de quota, il faut le demander explicitement : voir --sans-quota.
+    # Le drapeau explicite prime sur RELAY_URL : les routes /dev/* du backend ne creent
+    # aucune ligne `calls`, donc une mission backend y repondrait 404 et bloquerait la
+    # traduction au lieu de la laisser tourner en local.
     relay = None
-    if settings.relay_url.strip():
+    if args.sans_quota:
+        print("mode local explicite (--sans-quota) : ni consentement, ni quota")
+        relay = None
+    elif settings.relay_url.strip():
         relay = RelayClient(settings.relay_url, settings.internal_api_secret)
     elif not args.sans_quota:
         print(
@@ -273,7 +284,7 @@ def run(argv: list[str]) -> int:
         return check()
 
     logging.basicConfig(
-        level=logging.INFO if args.commande == "dev" else logging.WARNING,
+        level=logging.INFO if args.commande in ("dev", "worker") else logging.WARNING,
         format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
         datefmt="%H:%M:%S",
     )
@@ -283,6 +294,12 @@ def run(argv: list[str]) -> int:
             return asyncio.run(_note(args))
         if args.commande == "dev":
             return asyncio.run(_dev(args))
+        if args.commande == "worker":
+            # Bloquant : s'enregistre aupres de LiveKit et traite les salles recues.
+            from .relay_worker import run as run_worker
+
+            run_worker()
+            return 0
     except KeyboardInterrupt:
         print("\narrete.")
         return 0

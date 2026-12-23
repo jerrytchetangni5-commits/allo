@@ -1,3 +1,4 @@
+import logging
 import math
 from datetime import date, datetime, timezone
 from typing import Any, Literal
@@ -9,6 +10,11 @@ from app.config import settings
 from app.deps import SupabaseDep
 from app.internal_auth import require_internal_signature
 from app.services.security import VOICE_MESSAGE_STATUSES, ensure_uuid
+
+logger = logging.getLogger("allo_backend.internal")
+
+# Une seule alerte par processus : le repli est appele a chaque segment traduit.
+_QUOTA_RPC_WARNED = False
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(require_internal_signature)])
 
@@ -29,6 +35,31 @@ class MissionOut(BaseModel):
     source_language: str
     target_language: str
     voice: str = ""
+    remaining_seconds: float = 0.0
+
+
+class RoomParticipantOut(BaseModel):
+    """Un locuteur de la salle, tel que le worker doit le traiter."""
+
+    identity: str
+    language: str
+    target_language: str
+    voice: str
+
+
+class RoomMissionOut(BaseModel):
+    """Ordre de mission resolu a partir du nom de salle.
+
+    Permet a un worker LiveKit auto-dispatche (qui ne connait que le nom de la salle)
+    de retrouver l'appel, la decision de traduction et les profils vocaux sans qu'on
+    ait a lui passer un `call_id` en ligne de commande.
+    """
+
+    call_id: str
+    room_name: str
+    translation_enabled: bool
+    reason: TranslationUnavailableReason | None = None
+    participants: list[RoomParticipantOut] = Field(default_factory=list)
     remaining_seconds: float = 0.0
 
 
@@ -130,8 +161,20 @@ def _consume_quota(supabase, *, user_id: str, call_id: str, seconds: int, monthl
                 },
             ).execute()
             return
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            # La RPC s'appuie sur `unique (user_id, call_id)` dans translation_usage.
+            # Si backend/supabase/06_relais_quota_atomique.sql n'a pas ete applique,
+            # Postgres repond 42P10 a chaque segment : on le dit clairement une fois
+            # au lieu de masquer la panne derriere un repli non atomique.
+            global _QUOTA_RPC_WARNED
+            if not _QUOTA_RPC_WARNED:
+                _QUOTA_RPC_WARNED = True
+                logger.warning(
+                    "consume_translation_quota indisponible (%s) : le quota n'est PAS "
+                    "consomme de facon atomique. Appliquer "
+                    "backend/supabase/06_relais_quota_atomique.sql.",
+                    exc,
+                )
     _increment_usage(supabase, payload)
 
 
@@ -249,6 +292,66 @@ def get_mission(call_id: str, supabase: SupabaseDep) -> MissionOut:
         target_language=target_language,
         voice=str(caller_voice["voicestudio_profile_id"]),
         remaining_seconds=remaining if remaining != float("inf") else 999999.0,
+    )
+
+
+# Declare AVANT `/calls/{call_id}/...` pour rester lisible, meme si le nombre de
+# segments les distingue deja.
+@router.get("/calls/by-room/{room_name}/mission", response_model=RoomMissionOut)
+def get_room_mission(room_name: str, supabase: SupabaseDep) -> RoomMissionOut:
+    """Ordre de mission d'un appel, designe par le nom de sa salle LiveKit."""
+    name = (room_name or "").strip()
+    if not name or len(name) > 128:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="room_name invalide")
+
+    res = (
+        supabase.table("calls")
+        .select("id")
+        .eq("room_name", name)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    if not res.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Salle inconnue")
+
+    call_id = str(res.data[0]["id"])
+    # Reutilise la decision metier unique : consentement, quota, langues.
+    mission = get_mission(call_id, supabase)
+
+    call = _get_call(supabase, call_id)
+    participants: list[RoomParticipantOut] = []
+    if mission.translation_enabled:
+        for locuteur, auditeur in (
+            (call.get("caller_id"), call.get("receiver_id")),
+            (call.get("receiver_id"), call.get("caller_id")),
+        ):
+            if not locuteur:
+                continue
+            voix = _get_voice_profile(supabase, str(locuteur)) or {}
+            profile = _get_profile(supabase, str(auditeur)) if auditeur else None
+            langue_locuteur = _language(
+                (_get_profile(supabase, str(locuteur)) or {}).get("langue"), mission.source_language
+            )
+            langue_auditeur = _language(
+                (profile or {}).get("langue"), mission.target_language
+            )
+            participants.append(
+                RoomParticipantOut(
+                    identity=str(locuteur),
+                    language=langue_locuteur,
+                    target_language=langue_auditeur,
+                    voice=str(voix.get("voicestudio_profile_id") or mission.voice),
+                )
+            )
+
+    return RoomMissionOut(
+        call_id=call_id,
+        room_name=name,
+        translation_enabled=mission.translation_enabled,
+        reason=mission.reason,
+        participants=participants,
+        remaining_seconds=mission.remaining_seconds,
     )
 
 

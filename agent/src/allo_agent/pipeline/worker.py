@@ -165,6 +165,7 @@ class TranslationWorker:
         relay: RelayClient | NoRelay | None = None,
         call_id: str | None = None,
         allow_without_quota: bool = False,
+        room: Any | None = None,
     ) -> None:
         self._config = config
         self._transcriber = transcriber
@@ -191,6 +192,9 @@ class TranslationWorker:
 
         self._relay = relay
         self._call_id = call_id or config.room_name
+        # Salle deja connectee par l'appelant (worker LiveKit dispatche). Dans ce cas le
+        # worker ne cree ni ne ferme la connexion : il publie dans la salle qu'on lui donne.
+        self._external_room = room
 
     async def run(self) -> None:
         """Se connecte a la salle et traduit jusqu'a annulation de la tache.
@@ -229,8 +233,9 @@ class TranslationWorker:
             ),
         )
 
-        room = rtc.Room()
-        await room.connect(config.livekit_url, config.token())
+        room = self._external_room if self._external_room is not None else rtc.Room()
+        if self._external_room is None:
+            await room.connect(config.livekit_url, config.token())
         logger.info("connecte a la salle %s en tant que %s", config.room_name, config.identity)
 
         # Une piste par locuteur : « traduit-<identite> » porte ses mots dans la
@@ -314,7 +319,8 @@ class TranslationWorker:
         finally:
             for tache in taches:
                 tache.cancel()
-            await room.disconnect()
+            if self._external_room is None:
+                await room.disconnect()
             logger.info("deconnecte de la salle %s", config.room_name)
 
     # ------------------------------------------------------------------ interne

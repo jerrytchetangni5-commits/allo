@@ -4,12 +4,13 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
+import 'package:allo/core/constants/supabase_schema.dart';
 import 'package:allo/core/models/call_models.dart';
 import 'package:allo/core/models/language.dart';
 import 'package:allo/core/navigation/voice_module_contract.dart';
 import 'package:allo/core/services/audio_service.dart';
 import 'package:allo/core/services/call_service.dart';
-import 'package:allo/core/services/signaling_client.dart';
+import 'package:allo/core/services/calls_api.dart';
 
 /// Identifiants d'accès à une salle LiveKit.
 ///
@@ -82,16 +83,17 @@ class _PolledLevels implements AudioLevelSource {
 class LiveKitCallService implements CallService {
   LiveKitCallService({
     this.credentials,
-    this.signaling,
+    this.callsApi,
     this.connectTimeout = const Duration(seconds: 20),
   });
 
   /// Acces fixe (essai local avec un jeton fourni a la compilation).
   final CallCredentials? credentials;
 
-  /// Signalisation d'appel : elle fournit l'acces LiveKit de chaque appel et
-  /// previent l'interlocuteur. Sans elle, [credentials] est obligatoire.
-  final SignalingClient? signaling;
+  /// Client des routes d'appel du backend : il fournit l'acces LiveKit de
+  /// chaque appel et previent l'interlocuteur. Sans lui, [credentials] est
+  /// obligatoire.
+  final CallsApi? callsApi;
 
   final Duration connectTimeout;
 
@@ -165,7 +167,7 @@ class LiveKitCallService implements CallService {
   @override
   Future<void> declineCall(IncomingCall call) async {
     try {
-      await signaling?.declineCall(call.id);
+      await callsApi?.updateStatus(call.id, SupabaseSchema.callStatusDeclined);
     } catch (error) {
       debugPrint('Allo : refus non transmis ($error).');
     }
@@ -234,7 +236,7 @@ class LiveKitCallService implements CallService {
     unawaited(_applyRouting());
   }
 
-  /// Acces LiveKit de l'appel : fourni par la signalisation (appel reel entre
+  /// Acces LiveKit de l'appel : fourni par le service d'appel (appel reel entre
   /// deux appareils) ou fixe (essai local avec jeton pre-genere).
   Future<CallCredentials> _accesPour(IncomingCall call) async {
     final impose = _accesImpose;
@@ -242,12 +244,17 @@ class LiveKitCallService implements CallService {
       _accesImpose = null;
       return impose;
     }
-    final signal = signaling;
-    if (signal == null) {
-      return credentials ?? const CallCredentials(url: '', token: '', roomName: '');
+    final api = callsApi;
+    if (api == null) {
+      return credentials ??
+          const CallCredentials(url: '', token: '', roomName: '');
     }
-    final acces = await signal.acceptCall(call.id);
-    return CallCredentials(url: acces.url, token: acces.jeton, roomName: acces.salle);
+    final acces = await api.acceptCall(call.id);
+    return CallCredentials(
+      url: acces.url,
+      token: acces.token,
+      roomName: acces.roomName,
+    );
   }
 
   /// Appel demande par le module social : meme chemin que [startCall].
@@ -271,35 +278,36 @@ class LiveKitCallService implements CallService {
     required bool withTranslation,
     Language? target,
   }) async {
-    final signal = signaling;
-    if (signal == null) {
+    final api = callsApi;
+    if (api == null) {
       throw StateError(
         'Appel sortant impossible : aucun service d’appel configure '
         '(ALLO_API_URL).',
       );
     }
-    final appel = await signal.startCall(
-      peer.id,
-      source: peer.language,
-      cible: target ?? Language.fr,
-      traduction: withTranslation,
+    final targetLanguage = target ?? Language.fr;
+    final appel = await api.startCall(
+      receiverId: peer.id,
+      translationRequested: withTranslation,
+      sourceLanguage: peer.language,
+      targetLanguage: targetLanguage,
     );
     final appelEntrant = IncomingCall(
       id: appel.callId,
       caller: peer,
-      targetLanguage: target ?? Language.fr,
+      targetLanguage: targetLanguage,
       translationReady: withTranslation,
     );
     // A partir d'ici, l'appel se deroule comme un appel accepte : meme
     // salle, meme publication du micro, meme choix de piste ecoutee.
-    await _rejoindre(appelEntrant, appel.acces);
+    await _rejoindre(appelEntrant, appel.access);
   }
 
-  Future<void> _rejoindre(IncomingCall call, LiveKitAccess acces) async {
+  Future<void> _rejoindre(IncomingCall call, CallAccess acces) async {
     _accesImpose = CallCredentials(
       url: acces.url,
-      token: acces.jeton,
-      roomName: acces.salle,
+      token: acces.token,
+      roomName: acces.roomName,
     );
     try {
       await acceptCall(call, withTranslation: call.translationReady);
@@ -343,7 +351,8 @@ class LiveKitCallService implements CallService {
     // celle qui porte l'identité de l'AUTRE participant. La voix d'origine
     // n'est jamais écoutée : on entend directement la traduction.
     final maPisteTraduite = deLAgent &&
-        (nom == 'translated' || (nom.startsWith('traduit') && !nom.endsWith('-$moi')));
+        (nom == 'translated' ||
+            (nom.startsWith('traduit') && !nom.endsWith('-$moi')));
 
     debugPrint(
       'Allo : piste audio reçue de ${event.participant.identity} '
@@ -505,9 +514,14 @@ class LiveKitCallService implements CallService {
   @override
   Future<void> hangUp() async {
     final appel = _state.call;
-    if (appel != null) {
+    if (appel != null &&
+        _state.phase != CallPhase.idle &&
+        _state.phase != CallPhase.ended) {
       try {
-        await signaling?.endCall(appel.id);
+        final statut = _connected
+            ? SupabaseSchema.callStatusEnded
+            : SupabaseSchema.callStatusMissed;
+        await callsApi?.updateStatus(appel.id, statut);
       } catch (error) {
         debugPrint('Allo : fin d’appel non transmise ($error).');
       }
@@ -553,7 +567,8 @@ class LiveKitCallService implements CallService {
     }
 
     if (emitEnded) {
-      _emit(_state.copyWith(phase: CallPhase.ended, stage: PipelineStage.listening));
+      _emit(_state.copyWith(
+          phase: CallPhase.ended, stage: PipelineStage.listening));
     } else if (emitIdle) {
       _emit(_state.copyWith(phase: CallPhase.idle));
     }

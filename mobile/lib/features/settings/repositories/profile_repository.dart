@@ -50,9 +50,9 @@ class DemoProfileRepository implements ProfileRepository {
       _backend.setVoiceStatus(status);
 }
 
-/// Supabase PostgreSQL. Hypothèses de schéma : SupabaseSchema (à confirmer
-/// avec le Membre 3). Suppose que les règles RLS autorisent la modification
-/// de sa propre ligne.
+/// Supabase PostgreSQL : table `profiles` (+ `voice_profiles` pour le statut
+/// vocal). Les règles RLS autorisent la lecture et la modification de sa propre
+/// ligne.
 class SupabaseProfileRepository implements ProfileRepository {
   SupabaseProfileRepository(this._client);
 
@@ -67,16 +67,62 @@ class SupabaseProfileRepository implements ProfileRepository {
     return id;
   }
 
+  Future<Map<String, dynamic>?> _voiceProfileRow(String uid) async {
+    final rows = await _client
+        .from(SupabaseSchema.voiceProfilesTable)
+        .select()
+        .eq(SupabaseSchema.voiceProfileUserId, uid)
+        .limit(1);
+    return rows.isEmpty
+        ? null
+        : Map<String, dynamic>.from(rows.first as Map);
+  }
+
+  Future<UserProfile> _withVoiceProfile(Map<String, dynamic> row) async {
+    final uid = _requireUserId();
+    final voice = await _voiceProfileRow(uid);
+    return ProfileDto.fromRow(
+      row,
+      email: _client.auth.currentUser?.email,
+      voiceProfileRow: voice,
+    );
+  }
+
   @override
   Future<UserProfile> fetchMyProfile() async {
     final uid = _requireUserId();
     try {
-      final row = await _client
+      var rows = await _client
           .from(SupabaseSchema.profilesTable)
           .select()
           .eq(SupabaseSchema.profileId, uid)
-          .single();
-      return ProfileDto.fromRow(row);
+          .limit(1);
+      if (rows.isEmpty) {
+        // Le trigger handle_new_user crée normalement la ligne à l'inscription.
+        // Repli si elle manque (ancien compte, trigger non installé).
+        final user = _client.auth.currentUser;
+        final emailLocal = (user?.email ?? '').split('@').first;
+        await _client.from(SupabaseSchema.profilesTable).upsert({
+          SupabaseSchema.profileId: uid,
+          SupabaseSchema.profileUsername:
+              '${emailLocal.isEmpty ? 'user' : emailLocal}_${uid.substring(0, 4)}',
+          SupabaseSchema.profileLanguage: 'fr',
+        });
+        rows = await _client
+            .from(SupabaseSchema.profilesTable)
+            .select()
+            .eq(SupabaseSchema.profileId, uid)
+            .limit(1);
+      }
+      if (rows.isEmpty) {
+        throw const AppFailure(
+          FailureKind.notFound,
+          'Profil introuvable.',
+        );
+      }
+      return await _withVoiceProfile(
+        Map<String, dynamic>.from(rows.first as Map),
+      );
     } catch (error) {
       throw mapSupabaseError(error);
     }
@@ -91,7 +137,7 @@ class SupabaseProfileRepository implements ProfileRepository {
           .eq(SupabaseSchema.profileId, uid)
           .select()
           .single();
-      return ProfileDto.fromRow(row);
+      return await _withVoiceProfile(Map<String, dynamic>.from(row));
     } catch (error) {
       throw mapSupabaseError(error);
     }
@@ -102,8 +148,17 @@ class SupabaseProfileRepository implements ProfileRepository {
       _update({SupabaseSchema.profileLanguage: language.code});
 
   @override
-  Future<UserProfile> updateDisplayName(String name) =>
-      _update({SupabaseSchema.profileDisplayName: name.trim()});
+  Future<UserProfile> updateDisplayName(String name) {
+    final trimmed = name.trim();
+    final parts =
+        trimmed.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    final prenom = parts.isEmpty ? '' : parts.first;
+    final nom = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+    return _update({
+      SupabaseSchema.profilePrenom: prenom,
+      SupabaseSchema.profileNom: nom,
+    });
+  }
 
   @override
   Future<void> notifyVoiceStatusChanged(VoiceProfileStatus status) async {}

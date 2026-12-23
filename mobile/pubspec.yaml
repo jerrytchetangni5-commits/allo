@@ -34,6 +34,7 @@ dependencies:
   livekit_client: ^2.16.0
   supabase_flutter: ^2.18.6
   http: ^1.7.0
+  http_parser: any
   # À activer à l'étape « intégration LiveKit » (voir README) :
   # livekit_client: any
 

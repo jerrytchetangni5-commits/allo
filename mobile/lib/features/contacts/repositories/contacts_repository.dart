@@ -27,8 +27,8 @@ class DemoContactsRepository implements ContactsRepository {
   Future<List<Contact>> fetchContacts() => _backend.fetchContacts();
 }
 
-/// Supabase PostgreSQL : lit les liens de la table `contacts` de l'utilisateur,
-/// puis les profils correspondants. Hypothèses de schéma : SupabaseSchema.
+/// Supabase PostgreSQL : lit les liens acceptés de la table `contacts` de
+/// l'utilisateur, puis les profils correspondants.
 class SupabaseContactsRepository implements ContactsRepository {
   SupabaseContactsRepository(this._client);
 
@@ -45,15 +45,18 @@ class SupabaseContactsRepository implements ContactsRepository {
       final links = await _client
           .from(SupabaseSchema.contactsTable)
           .select(SupabaseSchema.contactUserId)
-          .eq(SupabaseSchema.contactOwnerId, uid);
+          .eq(SupabaseSchema.contactOwnerId, uid)
+          .eq(SupabaseSchema.contactStatut, SupabaseSchema.contactStatusAccepted);
       final ids = links
-          .map((row) => row[SupabaseSchema.contactUserId].toString())
+          .map((row) => row[SupabaseSchema.contactUserId]?.toString())
+          .whereType<String>()
+          .toSet()
           .toList();
       if (ids.isEmpty) return const <Contact>[];
       final rows = await _client
           .from(SupabaseSchema.profilesTable)
           .select()
-          .filter(SupabaseSchema.profileId, 'in', '(${ids.join(',')})');
+          .inFilter(SupabaseSchema.profileId, ids);
       final contacts = rows.map(ContactDto.fromProfileRow).toList()
         ..sort((a, b) =>
             a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));

@@ -168,63 +168,85 @@ void main() {
     });
   });
 
-  group('conversion des lignes du backend (hypothèses de schéma)', () {
-    test('message texte traduit et message vocal en cours', () {
+  group('conversion des lignes du backend (schéma réel)', () {
+    test('message texte et message vocal avec voice_messages embarqué', () {
       final text = MessageDto.fromRow({
         'id': 'm1',
         'conversation_id': 'c1',
         'sender_id': 'u2',
+        'contenu': 'Hola',
+        'langue_originale': 'es',
         'created_at': '2026-12-21T10:00:00Z',
-        'kind': 'text',
-        'body': 'Hola',
-        'language': 'es',
-        'translated_body': 'Salut',
-        'translated_language': 'fr',
-        'client_id': 'x',
-        'delivered_at': '2026-12-21T10:00:01Z',
       }) as TextMessage;
-      expect(text.translatedText, 'Salut');
-      expect(text.delivery, MessageDelivery.delivered);
+      expect(text.text, 'Hola');
+      expect(text.translatedText, isNull);
+      expect(text.delivery, MessageDelivery.sent);
       expect(text.language, Language.es);
 
       final voice = MessageDto.fromRow({
         'id': 'm2',
         'conversation_id': 'c1',
         'sender_id': 'u2',
+        'contenu': '',
+        'langue_originale': 'es',
         'created_at': '2026-12-21T10:00:00Z',
-        'kind': 'voice',
-        'language': 'es',
-        'voice_stage': 'synthesizing',
-        'voice_duration_ms': 7000,
-        'voice_original_path': 'a/b.m4a',
+        'voice_messages': {
+          'id': 'v2',
+          'message_id': 'm2',
+          'audio_original_url': 'voice-notes/u2/m2.m4a',
+          'audio_traduit_url': 'voice-notes/u2/m2.traduit.m4a',
+          'transcription': 'Hola',
+          'traduction': 'Salut',
+          'langue_originale': 'es',
+          'langue_destination': 'fr',
+          'statut': 'termine',
+          'created_at': '2026-12-21T10:00:00Z',
+        },
       }) as VoiceMessage;
-      expect(voice.note.stage, VoiceStage.synthesizing);
-      expect(voice.note.originalDuration, const Duration(seconds: 7));
+      expect(voice.note.stage, VoiceStage.available);
+      expect(voice.note.originalDuration, Duration.zero);
       expect(voice.note.peaks, isEmpty);
       expect(voice.note.peaksSimulated, isFalse);
-      expect(voice.note.hasTranslation, isFalse);
+      expect(voice.note.hasTranslation, isTrue);
+      expect(voice.note.originalTranscript, 'Hola');
+      expect(voice.note.translatedTranscript, 'Salut');
+      expect(voice.note.originalAudio!.path, 'u2/m2.m4a');
+      expect(voice.note.translatedAudio!.path, 'u2/m2.traduit.m4a');
     });
 
-    test('étape inconnue et profil', () {
-      expect(MessageDto.parseStage('failed', hasTranslation: false),
+    test('étapes réelles et profil avec voice_profiles', () {
+      expect(MessageDto.parseStage('erreur', hasTranslation: false),
           VoiceStage.failed);
+      expect(MessageDto.parseStage('en_traitement', hasTranslation: false),
+          VoiceStage.processing);
+      expect(MessageDto.parseStage('termine', hasTranslation: true),
+          VoiceStage.available);
       expect(MessageDto.parseStage(null, hasTranslation: true),
           VoiceStage.available);
       expect(MessageDto.parseStage(null, hasTranslation: false),
           VoiceStage.processing);
 
-      final profile = ProfileDto.fromRow({
-        'id': 'u1',
-        'display_name': 'Léa',
-        'language': 'es',
-        'voice_status': 'ready',
-        'voice_profile_id': 'v1',
-      });
+      final profile = ProfileDto.fromRow(
+        {
+          'id': 'u1',
+          'prenom': 'Léa',
+          'nom': 'Martin',
+          'username': 'lea.martin',
+          'langue': 'es',
+        },
+        voiceProfileRow: {
+          'id': 'v1',
+          'user_id': 'u1',
+          'voicestudio_profile_id': 'vs1',
+        },
+      );
+      expect(profile.displayName, 'Léa Martin');
       expect(profile.language, Language.es);
       expect(profile.voiceStatus, VoiceProfileStatus.ready);
+      expect(profile.voiceProfileId, 'v1');
       expect(profile.voiceOnboardingRequired, isFalse);
       expect(
-        ProfileDto.fromRow({'id': 'u2', 'display_name': 'X'})
+        ProfileDto.fromRow({'id': 'u2', 'prenom': 'X'})
             .voiceOnboardingRequired,
         isTrue,
       );
@@ -275,3 +297,4 @@ void main() {
     });
   });
 }
+

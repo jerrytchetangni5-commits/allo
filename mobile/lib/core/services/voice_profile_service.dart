@@ -1,11 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
+import 'package:allo/core/constants/supabase_schema.dart';
+import 'package:allo/core/errors/app_failure.dart';
 import 'package:allo/core/models/voice_models.dart';
+import 'package:allo/core/services/api_client.dart';
 import 'package:allo/core/services/audio_service.dart';
+import 'package:allo/core/services/call_identity_store.dart';
 import 'package:allo/core/services/voice_analysis.dart';
 import 'package:allo/core/utils/elapsed_clock.dart';
 
@@ -36,10 +42,16 @@ abstract class VoiceProfileService {
   /// Abandonne l'enregistrement en cours et efface l'échantillon local.
   Future<void> discardRecording();
 
-  /// Envoie l'échantillon pour créer le profil vocal.
+  /// Envoie l'échantillon au backend pour créer le profil vocal.
+  ///
+  /// [langue] est la langue de l'échantillon (`fr`, `en`, `es`), [nom] le nom
+  /// du profil et [texte] la transcription de référence lue à voix haute.
   Future<void> submitSample(
     RecordedSample sample, {
     required bool consentGranted,
+    String? langue,
+    String? nom,
+    String? texte,
   });
 
   /// Ton mesuré pendant le dernier enregistrement.
@@ -132,6 +144,9 @@ class MockVoiceProfileService implements VoiceProfileService {
   Future<void> submitSample(
     RecordedSample sample, {
     required bool consentGranted,
+    String? langue,
+    String? nom,
+    String? texte,
   }) async {
     if (!consentGranted) {
       throw StateError('Le consentement vocal explicite est requis.');
@@ -165,14 +180,15 @@ class MockVoiceProfileService implements VoiceProfileService {
 /// simulé, avec de vrais octets.
 class MicrophoneVoiceProfileService implements VoiceProfileService {
   MicrophoneVoiceProfileService({
+    required ApiClient apiClient,
+    CallIdentityStore? identity,
     this.sampleRate = 16000,
-    this.latency = const Duration(milliseconds: 300),
-  });
+  })  : _api = apiClient,
+        _identity = identity;
 
+  final ApiClient _api;
+  final CallIdentityStore? _identity;
   final int sampleRate;
-
-  /// Petite attente qui laisse la préparation du profil crédible et testable.
-  final Duration latency;
 
   final AudioRecorder _recorder = AudioRecorder();
   final MicrophoneLevelSource _levels = MicrophoneLevelSource();
@@ -183,6 +199,7 @@ class MicrophoneVoiceProfileService implements VoiceProfileService {
   String? _path;
   RecordedSample? _last;
   VoiceProfileStatus _status = VoiceProfileStatus.none;
+  String? _profileId;
 
   @override
   bool get isSimulated => false;
@@ -334,27 +351,97 @@ class MicrophoneVoiceProfileService implements VoiceProfileService {
   Future<void> submitSample(
     RecordedSample sample, {
     required bool consentGranted,
+    String? langue,
+    String? nom,
+    String? texte,
   }) async {
     if (!consentGranted) {
       throw StateError('Le consentement vocal explicite est requis.');
     }
+    final path = sample.path ?? _path;
+    if (path == null || path.isEmpty) {
+      throw StateError('Aucun enregistrement à envoyer.');
+    }
+    final file = File(path);
+    if (!await file.exists()) {
+      throw StateError(
+          'Enregistrement introuvable : refaites l’enregistrement.');
+    }
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty) {
+      throw StateError('Enregistrement vide : aucun profil vocal possible.');
+    }
     _status = VoiceProfileStatus.processing;
-    await Future<void>.delayed(latency);
+    var resolvedLangue = langue?.trim() ?? '';
+    String? resolvedNom = nom?.trim();
+    if (resolvedLangue.isEmpty || resolvedNom == null) {
+      final identite =
+          await (_identity?.read() ?? Future.value(const CallIdentity()));
+      if (resolvedLangue.isEmpty) resolvedLangue = identite.langue.trim();
+      resolvedNom ??= identite.nom;
+    }
+    final response = await _api.postMultipart(
+      VoiceRelayContract.createProfilePath,
+      fields: {
+        VoiceRelayContract.fieldLanguage:
+            resolvedLangue.isEmpty ? 'fr' : resolvedLangue,
+        VoiceRelayContract.fieldConsent: 'true',
+        VoiceRelayContract.fieldName: resolvedNom.trim(),
+        VoiceRelayContract.fieldText: (texte ?? '').trim(),
+      },
+      files: [
+        http.MultipartFile.fromBytes(
+          VoiceRelayContract.fieldAudio,
+          bytes,
+          filename: 'voix.wav',
+          contentType: MediaType('audio', 'wav'),
+        ),
+      ],
+      requestTimeout: const Duration(minutes: 3),
+    );
+    _profileId = VoiceRelayContract.parseVoiceProfileId(response.jsonMap);
     _status = VoiceProfileStatus.ready;
   }
 
   @override
-  Future<VoiceProfileStatus> fetchStatus() async => _status;
+  Future<VoiceProfileStatus> fetchStatus() async {
+    try {
+      final response = await _api.get(VoiceRelayContract.myProfilePath);
+      _profileId = VoiceRelayContract.parseVoiceProfileId(response.jsonMap);
+      _status = VoiceProfileStatus.ready;
+      return _status;
+    } on AppFailure catch (failure) {
+      if (failure.kind == FailureKind.notFound) {
+        _profileId = null;
+        _status = VoiceProfileStatus.none;
+        return _status;
+      }
+      rethrow;
+    }
+  }
 
   @override
   Future<DeletionReceipt> deleteProfile() async {
     await discardRecording();
+    final id = _profileId;
+    try {
+      if (id != null && id.isNotEmpty) {
+        await _api.delete(VoiceRelayContract.deleteVoicePath(id));
+      } else {
+        // Sans identifiant local connu, le backend retrouve le profil de
+        // l'utilisateur connecté et le supprime (204 même s'il n'y en a pas).
+        await _api.delete(VoiceRelayContract.myProfilePath);
+      }
+    } on AppFailure catch (failure) {
+      if (failure.kind != FailureKind.notFound) rethrow;
+      // Déjà absent côté serveur : la suppression est bien effective.
+    }
+    _profileId = null;
     _status = VoiceProfileStatus.none;
     return const DeletionReceipt(
-      serverConfirmed: false,
-      message: 'Votre enregistrement local a été effacé. Aucun profil vocal '
-          'n’a encore été envoyé à un serveur : la suppression distante sera '
-          'demandée dès que le service de clonage sera branché.',
+      serverConfirmed: true,
+      message: 'Votre profil vocal a été supprimé : le serveur a confirmé la '
+          'suppression de l’empreinte vocale et du consentement.',
     );
   }
 

@@ -1,5 +1,6 @@
 import 'package:allo/core/constants/supabase_schema.dart';
 import 'package:allo/core/models/language.dart';
+import 'package:allo/features/settings/models/profile_dto.dart';
 import 'package:allo/shared/models/contact.dart';
 
 /// Conversion d'une ligne `profiles` en [Contact].
@@ -12,7 +13,7 @@ abstract final class ContactDto {
 
     return Contact(
       id: row[SupabaseSchema.profileId].toString(),
-      displayName: text(SupabaseSchema.profileDisplayName) ?? 'Utilisateur',
+      displayName: ProfileDto.displayNameFromRow(row),
       language: Language.fromCode(text(SupabaseSchema.profileLanguage)) ??
           Language.fr,
       username: text(SupabaseSchema.profileUsername),

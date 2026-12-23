@@ -59,6 +59,17 @@ Parcours conseillé :
 
 Ce qui est simulé et signalé comme tel : les niveaux audio (« Niveaux simulés »), l'aperçu vocal (aucun son), la suppression du profil (message honnête : aucune demande serveur), l'appelant, la coupure réseau.
 
+## Lancer en mode réel (backend V3)
+
+```bash
+cp .env.example .env
+# renseignez SUPABASE_URL, SUPABASE_ANON_KEY et ALLO_API_BASE_URL
+flutter pub get
+flutter run --dart-define-from-file=.env
+```
+
+Le backend FastAPI doit tourner sur l'URL indiquée (par défaut `http://127.0.0.1:8000` sur émulateur Android : `http://10.0.2.2:8000`). Les migrations Supabase doivent être appliquées dans l'ordre `backend/supabase/01_schema.sql`, `02_securite_realtime_storage.sql`, `05_relay_m3.sql`, `04_verifications.sql`, `06_relais_quota_atomique.sql`. Sans `SUPABASE_URL`/`SUPABASE_ANON_KEY`, l'application démarre automatiquement en mode démonstration.
+
 ## Architecture
 
 ```

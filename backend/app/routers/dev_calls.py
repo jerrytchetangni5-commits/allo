@@ -134,7 +134,10 @@ def _demarrer_agent(salle: str, plans: list[dict]) -> None:
             **options,
         )
         _AGENTS[salle] = processus
-        print(f"agent de traduction demarre pour la salle {salle} ({source} -> {cible})")
+        paires = ", ".join(
+            f"{plan.get('language')} -> {plan.get('target_language')}" for plan in plans
+        )
+        print(f"agent de traduction demarre pour la salle {salle} ({paires})")
     except Exception as exc:  # noqa: BLE001 - un agent absent ne doit pas casser l'appel
         print(f"agent de traduction non demarre ({exc})")
 

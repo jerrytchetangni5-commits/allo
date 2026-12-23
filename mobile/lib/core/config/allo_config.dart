@@ -30,9 +30,16 @@ abstract final class AlloConfig {
   static const String supabaseAnonKey =
       String.fromEnvironment('SUPABASE_ANON_KEY');
 
-  /// URL du relais FastAPI, sans « / » final. Nécessaire aux notes vocales
-  /// et à la suppression du profil vocal.
-  static const String apiBaseUrl = String.fromEnvironment('ALLO_API_BASE_URL');
+  /// URL du backend FastAPI, sans « / » final. Nécessaire aux notes vocales,
+  /// aux profils vocaux et aux appels réels. `ALLO_API_URL` est l'alias
+  /// historique accepté quand `ALLO_API_BASE_URL` n'est pas renseigné.
+  static const String apiBaseUrl = String.fromEnvironment(
+    'ALLO_API_BASE_URL',
+    defaultValue: String.fromEnvironment('ALLO_API_URL'),
+  );
+
+  /// Alias historique de [apiBaseUrl].
+  static const String apiUrl = apiBaseUrl;
 
   /// `--dart-define=ALLO_FORCE_DEMO=true` : démonstration même si Supabase est configuré.
   static const bool forceDemo = bool.fromEnvironment('ALLO_FORCE_DEMO');
@@ -44,15 +51,10 @@ abstract final class AlloConfig {
   /// Le relais FastAPI est-il configuré ?
   static bool get hasRelayApi => apiBaseUrl.isNotEmpty;
 
-
   // --- Appels reels (signalisation + LiveKit) ------------------------------
 
-  /// Service d'appel du reseau (backend FastAPI) : signalisation, presence,
-  /// acces LiveKit. Vide = pas d'appel reel.
-  static const String apiUrl = String.fromEnvironment('ALLO_API_URL');
-
-  /// Vrai si l'application peut appeler d'autres appareils.
-  static bool get networkCalls => apiUrl.trim().isNotEmpty;
+  /// Vrai si l'application peut appeler d'autres appareils en mode réel.
+  static bool get networkCalls => !isDemo && hasRelayApi;
 
   /// Appel avec un acces LiveKit fixe (essai local sans backend).
   static const String livekitUrl = String.fromEnvironment('ALLO_LIVEKIT_URL');

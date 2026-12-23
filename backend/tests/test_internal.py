@@ -502,3 +502,70 @@ def test_usage_fallback_additionne_plusieurs_rapports(monkeypatch):
     assert len(rows) == 1
     assert rows[0]["seconds"] == 5
     assert fake.rpc_calls == []
+
+
+def test_room_mission_retrouve_l_appel_par_nom_de_salle(monkeypatch):
+    """Un worker dispatche ne connait que le nom de la salle : le backend doit retrouver
+    l'appel, la decision de traduction et un plan (langue + voix) par locuteur."""
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    data = {
+        "calls": [
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "caller_id": "22222222-2222-4222-8222-222222222222",
+                "receiver_id": "33333333-3333-4333-8333-333333333333",
+                "statut": "en_cours",
+                "room_name": "allo-abc123def456",
+                "translation_requested": True,
+                "translation_enabled": True,
+                "caller_language": "fr",
+                "callee_language": "en",
+            }
+        ],
+        "profiles": [
+            {"id": "22222222-2222-4222-8222-222222222222", "langue": "fr"},
+            {"id": "33333333-3333-4333-8333-333333333333", "langue": "en"},
+        ],
+        "voice_profiles": [
+            {
+                "user_id": "22222222-2222-4222-8222-222222222222",
+                "voicestudio_profile_id": "voix-appelant",
+                "consentement": True,
+            },
+            {
+                "user_id": "33333333-3333-4333-8333-333333333333",
+                "voicestudio_profile_id": "voix-destinataire",
+                "consentement": True,
+            },
+        ],
+    }
+    c, _ = make_client(data)
+    r = c.get("/internal/calls/by-room/allo-abc123def456/mission", headers=signed_headers())
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["call_id"] == "11111111-1111-4111-8111-111111111111"
+    assert body["translation_enabled"] is True
+    plans = {p["identity"]: p for p in body["participants"]}
+    assert len(plans) == 2
+    appelant = plans["22222222-2222-4222-8222-222222222222"]
+    destinataire = plans["33333333-3333-4333-8333-333333333333"]
+    # Chacun parle dans la langue de l'autre, avec SA voix clonee.
+    assert (appelant["language"], appelant["target_language"]) == ("fr", "en")
+    assert (destinataire["language"], destinataire["target_language"]) == ("en", "fr")
+    assert appelant["voice"] == "voix-appelant"
+    assert destinataire["voice"] == "voix-destinataire"
+
+
+def test_room_mission_salle_inconnue(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, _ = make_client({"calls": []})
+    r = c.get("/internal/calls/by-room/allo-inconnue/mission", headers=signed_headers())
+    assert r.status_code == 404
+
+
+def test_room_mission_exige_la_signature_interne(monkeypatch):
+    monkeypatch.setattr(settings, "internal_api_secret", "secret-de-test")
+    c, _ = make_client({"calls": []})
+    r = c.get("/internal/calls/by-room/allo-inconnue/mission")
+    assert r.status_code == 401

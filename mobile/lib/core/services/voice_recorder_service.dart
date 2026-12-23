@@ -158,7 +158,6 @@ class RecordVoiceRecorderService implements VoiceRecorderService {
   final PeakCollector _collector = PeakCollector();
   final ElapsedClock _clock = StopwatchClock();
   StreamSubscription<Amplitude>? _amplitudeSub;
-  String? _path;
 
   @override
   bool get isSimulated => false;
@@ -189,7 +188,6 @@ class RecordVoiceRecorderService implements VoiceRecorderService {
         ),
         path: path,
       );
-      _path = path;
       _clock
         ..reset()
         ..start();
@@ -227,7 +225,6 @@ class RecordVoiceRecorderService implements VoiceRecorderService {
         'L’enregistrement est vide. Réessayez.',
       );
     }
-    _path = null;
     return RecordedVoiceNote(
       duration: duration,
       peaks: _collector.peaks(),
@@ -240,7 +237,6 @@ class RecordVoiceRecorderService implements VoiceRecorderService {
   Future<void> cancel() async {
     await _halt();
     await _recorder.cancel();
-    _path = null;
     _collector.clear();
   }
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:allo/core/config/allo_config.dart';
+import 'package:allo/core/constants/supabase_schema.dart';
 import 'package:allo/core/models/language.dart';
 import 'package:allo/core/models/voice_models.dart';
 import 'package:allo/core/providers.dart';
@@ -174,15 +175,23 @@ class OnboardingController extends Notifier<OnboardingState> {
       final sample = await _voice.stopRecording();
       _sample = sample;
       _recordingActive = false;
-      await _voice.submitSample(sample, consentGranted: consent);
+      final texte =
+          DemoData.readingScript.map((ligne) => ligne.text).join(' ');
+      await _voice.submitSample(
+        sample,
+        consentGranted: consent,
+        langue: 'fr',
+        texte: texte,
+      );
       if (!_alive) return;
       state = state.copyWith(
         phase: RecordingPhase.validated,
         voicedElapsed: _gate.voiced,
         voiceActive: false,
       );
-    } catch (_) {
+    } catch (error) {
       _recordingActive = false;
+      debugPrint('Allo : enregistrement non envoyé ($error).');
       if (!_alive) return;
       state = state.copyWith(
         phase: RecordingPhase.error,
@@ -408,25 +417,20 @@ class OnboardingController extends Notifier<OnboardingState> {
     }
   }
 
-  /// Envoie l'enregistrement au service de voix pour créer le clone.
+  /// Récupère l'identifiant du profil vocal créé par [finish] et le mémorise
+  /// dans l'identité d'appel de l'appareil.
   ///
-  /// Rend l'identifiant du profil (chaîne vide si ce n'est pas possible : pas
-  /// de service d'appel configuré, pas d'enregistrement, moteur injoignable).
+  /// Rend l'identifiant du profil (chaîne vide si ce n'est pas possible : mode
+  /// démonstration, pas de service d'appel configuré, réponse indisponible).
   Future<String> _creerVoixClonee() async {
-    final signal = ref.read(signalingProvider);
-    final chemin = _sample?.path;
-    if (signal == null || chemin == null || chemin.isEmpty) return '';
-
+    if (AlloConfig.isDemo || !AlloConfig.hasRelayApi) return '';
     final magasin = ref.read(callIdentityStoreProvider);
-    final identite = await magasin.read();
-    final texte = DemoData.readingScript.map((ligne) => ligne.text).join(' ');
     try {
-      final profil = await signal.createVoiceProfile(
-        nom: identite.nom.isEmpty ? DemoData.userName : identite.nom,
-        texte: texte,
-        langue: identite.langue,
-        cheminAudio: chemin,
-      );
+      final response = await ref
+          .read(apiClientProvider)
+          .get(VoiceRelayContract.myProfilePath);
+      final profil =
+          VoiceRelayContract.parseVoiceProfileId(response.jsonMap) ?? '';
       if (profil.isNotEmpty) await magasin.merge(profil: profil);
       return profil;
     } catch (error) {

@@ -87,7 +87,10 @@ create table if not exists public.translation_usage (
   created_at timestamp with time zone not null default now(),
   constraint translation_usage_period_first_of_month CHECK ((period = (date_trunc('month'::text, (period)::timestamp with time zone))::date)),
   constraint translation_usage_seconds_check CHECK ((seconds > 0)),
-  constraint translation_usage_pkey PRIMARY KEY (id)
+  constraint translation_usage_pkey PRIMARY KEY (id),
+  -- Requise par le `on conflict (user_id, call_id)` de consume_translation_quota :
+  -- sans elle, l'appel RPC echoue en 42P10 et le quota retombe sur un repli non atomique.
+  constraint translation_usage_user_call_key UNIQUE (user_id, call_id)
 );
 
 create table if not exists public.voice_messages (
@@ -120,17 +123,37 @@ create table if not exists public.voice_profiles (
 );
 
 -- Clés étrangères
-alter table public.calls add constraint calls_caller_id_fkey FOREIGN KEY (caller_id) REFERENCES profiles(id);
-alter table public.calls add constraint calls_receiver_id_fkey FOREIGN KEY (receiver_id) REFERENCES profiles(id);
-alter table public.contacts add constraint contacts_contact_user_id_fkey FOREIGN KEY (contact_user_id) REFERENCES profiles(id) ON DELETE CASCADE;
-alter table public.contacts add constraint contacts_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
-alter table public.conversation_members add constraint conversation_members_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE;
-alter table public.conversation_members add constraint conversation_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
-alter table public.conversations add constraint conversations_created_by_fkey FOREIGN KEY (created_by) REFERENCES profiles(id);
-alter table public.messages add constraint messages_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE;
-alter table public.messages add constraint messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES profiles(id);
-alter table public.profiles add constraint profiles_id_fkey FOREIGN KEY (id) REFERENCES auth.users(id) ON DELETE CASCADE;
-alter table public.translation_usage add constraint translation_usage_call_id_fkey FOREIGN KEY (call_id) REFERENCES calls(id) ON DELETE SET NULL;
-alter table public.translation_usage add constraint translation_usage_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
-alter table public.voice_messages add constraint voice_messages_message_id_fkey FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE;
-alter table public.voice_profiles add constraint voice_profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES profiles(id) ON DELETE CASCADE;
+-- Ajout idempotent : un `alter table ... add constraint` nu échoue au deuxieme passage
+-- (`duplicate_object`), ce qui rendait ce fichier non rejouable. On teste l'existence
+-- dans pg_constraint avant chaque ajout.
+do $$
+declare
+  item record;
+begin
+  for item in
+    select * from (values
+      ('public.calls', 'calls_caller_id_fkey', 'FOREIGN KEY (caller_id) REFERENCES public.profiles(id)'),
+      ('public.calls', 'calls_receiver_id_fkey', 'FOREIGN KEY (receiver_id) REFERENCES public.profiles(id)'),
+      ('public.contacts', 'contacts_contact_user_id_fkey', 'FOREIGN KEY (contact_user_id) REFERENCES public.profiles(id) ON DELETE CASCADE'),
+      ('public.contacts', 'contacts_user_id_fkey', 'FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE CASCADE'),
+      ('public.conversation_members', 'conversation_members_conversation_id_fkey', 'FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE CASCADE'),
+      ('public.conversation_members', 'conversation_members_user_id_fkey', 'FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE CASCADE'),
+      ('public.conversations', 'conversations_created_by_fkey', 'FOREIGN KEY (created_by) REFERENCES public.profiles(id)'),
+      ('public.messages', 'messages_conversation_id_fkey', 'FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE CASCADE'),
+      ('public.messages', 'messages_sender_id_fkey', 'FOREIGN KEY (sender_id) REFERENCES public.profiles(id)'),
+      ('public.profiles', 'profiles_id_fkey', 'FOREIGN KEY (id) REFERENCES auth.users(id) ON DELETE CASCADE'),
+      ('public.translation_usage', 'translation_usage_call_id_fkey', 'FOREIGN KEY (call_id) REFERENCES public.calls(id) ON DELETE SET NULL'),
+      ('public.translation_usage', 'translation_usage_user_id_fkey', 'FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE CASCADE'),
+      ('public.voice_messages', 'voice_messages_message_id_fkey', 'FOREIGN KEY (message_id) REFERENCES public.messages(id) ON DELETE CASCADE'),
+      ('public.voice_profiles', 'voice_profiles_user_id_fkey', 'FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE CASCADE')
+    ) as t(tbl, nom, definition)
+  loop
+    if not exists (
+      select 1 from pg_constraint
+      where conname = item.nom and conrelid = item.tbl::regclass
+    ) then
+      execute format('alter table %s add constraint %I %s', item.tbl, item.nom, item.definition);
+    end if;
+  end loop;
+end
+$$;
