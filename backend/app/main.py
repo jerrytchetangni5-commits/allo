@@ -17,11 +17,19 @@ async def lifespan(_app: FastAPI):
         logger.warning("Configuration incomplète: %s", ", ".join(missing))
     yield
     # Aucun agent de traduction ne doit survivre au backend.
-    dev_calls.arreter_tous_agents()
+    if settings.enable_dev_routes:
+        dev_calls.arreter_tous_agents()
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Allo Backend", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(
+        title="Allo Backend",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url="/docs" if settings.enable_docs else None,
+        redoc_url="/redoc" if settings.enable_docs else None,
+        openapi_url="/openapi.json" if settings.enable_docs else None,
+    )
 
     origins = settings.cors_origin_list
     app.add_middleware(
@@ -39,7 +47,11 @@ def create_app() -> FastAPI:
     app.include_router(calls.router)
     # Signalisation d'essai (memoire vive) : permet a deux appareils de
     # s'appeler vraiment sans Supabase. Voir app/routers/dev_calls.py.
-    app.include_router(dev_calls.router)
+    # Desactivee par defaut : exposee en public, elle delivre des jetons LiveKit a
+    # quiconque s'enregistre et lance des agents locaux.
+    if settings.enable_dev_routes:
+        logger.warning("Routes /dev actives (non securise pour une exposition publique).")
+        app.include_router(dev_calls.router)
     app.include_router(messages.router)
     app.include_router(contacts.router)
     app.include_router(internal.router)

@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     # CORS: liste séparée par des virgules, ou "*" en dev.
     cors_origins: str = "*"
 
+    # Routes /dev/* (signalisation d'essai en memoire vive, sans auth forte).
+    # Fermees par defaut : un backend expose ne doit pas les ouvrir.
+    enable_dev_routes: bool = False
+    # Documentation OpenAPI (/docs, /redoc, /openapi.json).
+    enable_docs: bool = False
+
     # Quota mensuel de traduction (secondes). 0 = pas de quota configuré -> refuser la traduction.
     monthly_translation_quota_seconds: int = 0
 
